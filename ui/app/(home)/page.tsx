@@ -16,13 +16,16 @@ export const metadata: Metadata = {
 
 const MAX_ROWS = 500;
 
-// ISR (60 s): a per-request render (force-dynamic) made every visit + crawler
-// hit a full lambda render of ~500 rows, dominating Fluid CPU. The client
-// (HomeShell) polls /api/markets right after mount, so an SSR snapshot up to
-// 60 s old self-heals within seconds. Trade-off accepted: deadline-relative
-// labels ("<1h left") can straddle a boundary between SSR and hydration —
-// rare, cosmetic, and React patches it on hydrate.
-export const revalidate = 60;
+// ISR (30 min). One re-render of the ~500-row table costs ~0.5 s of CPU
+// (measured on a local production build, 2026-11-26), so the earlier 60 s
+// window could cost up to ~12 CPU-minutes a day against a Hobby budget of
+// ~8 a day (4 CPU-hours per rolling 30 days).
+// The snapshot changes only a few times a day. Visitors still get live
+// prices: HomeShell refetches /api/markets on mount whenever this render is
+// more than a minute old. Trade-off accepted: deadline-relative labels
+// ("<1h left") can straddle a boundary between SSR and hydration — rare,
+// cosmetic, and React patches it on hydrate.
+export const revalidate = 1800;
 
 export default async function HomePage() {
   const [all, snapshot, live] = await Promise.all([
@@ -47,6 +50,7 @@ export default async function HomePage() {
         <HomeShell
           initialRows={topRows}
           initialSnapshotAt={snapshot.snapshotAt}
+          renderedAt={Date.now()}
           liveCount={liveCount}
           totalVolume24h={totalVolume24h}
         />

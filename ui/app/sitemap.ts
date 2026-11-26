@@ -13,6 +13,11 @@ import { SITE_URL } from "@/lib/env-client";
 // consumed until the launch-week burn ages out (~mid-Aug); revisit then.
 const MAX_MARKETS = 2500;
 
+// Hourly. This used to come implicitly from the snapshot fetch's 30-minute
+// Data Cache window; the snapshot loader no longer goes through fetch(), so
+// without it the sitemap would stay frozen at its build-time copy.
+export const revalidate = 3600;
+
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const [markets, snapshot] = await Promise.all([
     getRawMarkets(),

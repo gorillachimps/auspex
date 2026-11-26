@@ -7,6 +7,9 @@
 // Same source + fallback order as enrich_state.py: data-api.binance.vision is
 // not geo-blocked from datacenters the way api.binance.com is.
 
+import "server-only";
+import { httpGetText } from "./httpGet";
+
 const BINANCE_HOSTS = [
   "https://data-api.binance.vision/api/v3/ticker/price",
   "https://api.binance.com/api/v3/ticker/price",
@@ -33,20 +36,15 @@ let inFlight: Promise<LivePrices | null> | null = null;
 async function fetchAllTickers(): Promise<LivePrices | null> {
   for (const host of BINANCE_HOSTS) {
     try {
-      // next.revalidate (NOT cache:"no-store"): a no-store fetch forces every
-      // route that overlays live prices (home, market pages) into per-request
-      // dynamic rendering, defeating their ISR and burning a lambda render per
-      // crawler hit. This fetch's revalidate also becomes the EFFECTIVE ISR
-      // TTL of those routes (Next takes the minimum), so it doubles as the
-      // page-recompute throttle: 120 s keeps crawler-driven re-renders ~5×
-      // rarer than the original 25 s (Fluid-CPU cap, 2026-07-26) while the
-      // client's own polling repaints real users within seconds of mount.
-      const r = await fetch(host, {
-        next: { revalidate: 300 },
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      });
-      if (!r.ok) continue;
-      const body: unknown = await r.json();
+      // node:https, not fetch(). A fetch() made during a render joins that
+      // route's ISR bookkeeping: `cache: "no-store"` would force the home and
+      // market pages into per-request rendering, and a `next.revalidate`
+      // caps their ISR window at that value (Next uses the shortest), so the
+      // old 300 s here would have held the home page's 30-minute window to
+      // 5 minutes. The 30 s in-process TTL above keeps these prices fresh.
+      const text = await httpGetText(host, FETCH_TIMEOUT_MS);
+      if (!text) continue;
+      const body: unknown = JSON.parse(text);
       if (!Array.isArray(body)) continue;
       const prices: Record<string, number> = {};
       for (const row of body) {

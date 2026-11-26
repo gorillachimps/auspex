@@ -61,6 +61,9 @@ export function SnapshotMeta({ snapshotAt }: Props) {
   useEffect(() => {
     let cancelled = false;
     async function poll() {
+      // Background tabs skip the poll: /api/health is rendered per request,
+      // so a tab left open all day used to cost ~1,440 server calls.
+      if (document.hidden) return;
       try {
         const r = await fetch("/api/health", { cache: "no-store" });
         // NB: /api/health returns 503 when the *snapshot* (market list) is >6h
@@ -91,9 +94,14 @@ export function SnapshotMeta({ snapshotAt }: Props) {
     }
     poll(); // once on mount so the pill flips to "Live" without a 60s wait
     const id = setInterval(poll, POLL_MS);
+    const onVisibility = () => {
+      if (!document.hidden) poll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       cancelled = true;
       clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
 

@@ -6,9 +6,10 @@ import { getMarketBySlug } from "@/lib/data";
 
 // Embed routes opt out of indexing — the canonical URL is the parent
 // /markets/[slug] page. The embed view is just a thin compositional
-// surface for iframes. ISR (5 min): the widget's live numbers come from
-// client hooks; per-request SSR only burned Fluid CPU per iframe load.
-export const revalidate = 300;
+// surface for iframes. ISR (1 h): the widget's live numbers come from
+// client hooks (useLiveMid), so the server render only supplies the market's
+// text and snapshot figures; per-request SSR burned Fluid CPU per iframe load.
+export const revalidate = 3600;
 
 // Empty on purpose — enables on-demand ISR without per-deploy prebuild cost
 // (see the market page's note).

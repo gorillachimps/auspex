@@ -38,13 +38,15 @@ const nextConfig: NextConfig = {
       // request in the app — and the framework forces their Cache-Control to
       // max-age=0. Vercel's CDN honors Vercel-CDN-Cache-Control above
       // Cache-Control (and strips it from the response), so link-preview
-      // crawlers hit the edge for an hour instead of re-rendering per fetch.
+      // crawlers hit the edge for a day instead of re-rendering per fetch
+      // (~170 ms of CPU per render, measured 2026-11-26). The card shows
+      // slow-moving numbers, and preview services cache it for days anyway.
       {
         source: "/markets/:slug/opengraph-image",
         headers: [
           {
             key: "Vercel-CDN-Cache-Control",
-            value: "public, s-maxage=3600, stale-while-revalidate=86400",
+            value: "public, s-maxage=86400, stale-while-revalidate=604800",
           },
         ],
       },

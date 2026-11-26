@@ -2,6 +2,7 @@ import "server-only";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { EnrichedMarketSchema, projectToRow, type TableRow, type EnrichedMarket } from "./types";
+import { httpGetText } from "./httpGet";
 
 // Look for the enriched snapshot in the in-repo copy first (the one Vercel
 // deploys), then fall back to the parent pipeline dir for local-dev where the
@@ -59,28 +60,20 @@ const REMOTE_BASE =
   process.env.SNAPSHOT_BASE_URL ??
   "https://raw.githubusercontent.com/gorillachimps/auspex/main/data";
 const REMOTE_TIMEOUT_MS = 8_000;
-// Doubles as the Next data-cache window for the fetch AND this module's
-// in-process TTL. The in-process cache used to be effectively permanent because
-// a deploy (and thus a fresh lambda) was the only way data ever changed; with
-// deploys now rare, a warm instance has to expire its own copy.
-// 1800 s: the pipeline commits a new snapshot every 4 h, so a 5-minute TTL
-// bought nothing but a JSON.parse + schema pass over ~5 MB every 5 minutes per
-// warm instance — Fluid Active CPU on the Hobby plan (4 h / rolling 30 d) hit
-// 75% on 2026-10-14. Freshness is still bounded by the 4 h cron, and the UI
-// shows the snapshot age; the live-price overlay is separate and unaffected.
-const SNAPSHOT_TTL_S = 1800;
+// How often a warm instance checks whether the pipeline has committed a new
+// snapshot. The check downloads only the 50-byte snapshot-meta.json; the
+// 4.6 MB snapshot is downloaded and parsed again only when its snapshotAt
+// changes, which happens a few times a day. A full parse plus schema pass
+// costs ~150-280 ms of CPU out of the Hobby plan's 4 CPU-hours per rolling
+// 30 days, so the earlier full parse every 30 minutes per instance was mostly
+// spent on an unchanged file. raw.githubusercontent.com caches files
+// for 5 minutes, so checking more often than this would not see changes sooner.
+const META_CHECK_INTERVAL_MS = 5 * 60_000;
 
-async function fetchRemote(name: string): Promise<string | null> {
-  try {
-    const r = await fetch(`${REMOTE_BASE}/${name}`, {
-      next: { revalidate: SNAPSHOT_TTL_S },
-      signal: AbortSignal.timeout(REMOTE_TIMEOUT_MS),
-    });
-    if (!r.ok) return null;
-    return await r.text();
-  } catch {
-    return null; // network/timeout/abort — caller falls back to disk
-  }
+// Plain node:https rather than fetch(), so these requests don't shorten the
+// ISR windows of the pages that read the snapshot (see lib/httpGet.ts).
+function fetchRemote(name: string): Promise<string | null> {
+  return httpGetText(`${REMOTE_BASE}/${name}`, REMOTE_TIMEOUT_MS);
 }
 
 function parseSnapshotAt(metaText: string): string | null {
@@ -126,9 +119,35 @@ type Loaded = {
 };
 
 let cached: (Loaded & { at: number }) | null = null;
+let refreshing: Promise<Loaded> | null = null;
 
-async function load(): Promise<Loaded> {
-  if (cached && Date.now() - cached.at < SNAPSHOT_TTL_S * 1_000) return cached;
+function load(): Promise<Loaded> {
+  if (cached && Date.now() - cached.at < META_CHECK_INTERVAL_MS) {
+    return Promise.resolve(cached);
+  }
+  // Requests that arrive together on a cold or expired instance share one
+  // refresh instead of each downloading and parsing the snapshot.
+  if (!refreshing) {
+    refreshing = refresh().finally(() => {
+      refreshing = null;
+    });
+  }
+  return refreshing;
+}
+
+async function refresh(): Promise<Loaded> {
+  if (cached?.source === "remote") {
+    const meta = await fetchRemote("snapshot-meta.json");
+    const metaAt = meta ? parseSnapshotAt(meta) : null;
+    // Keep the parsed copy unless the remote snapshot is newer. A failed check
+    // must not swap a recent remote copy for the older snapshot bundled at
+    // build time, and a CDN edge still serving an older meta must not make
+    // this instance step back to older data.
+    if (metaAt === null || Date.parse(metaAt) <= Date.parse(cached.snapshotAt)) {
+      cached = { ...cached, at: Date.now() };
+      return cached;
+    }
+  }
 
   // Data and meta are fetched together and adopted only as a PAIR: pairing a
   // fresh snapshot with a stale age (or vice versa) would make the freshness
@@ -146,6 +165,11 @@ async function load(): Promise<Loaded> {
     buf = remoteData;
     snapshotAt = remoteAt;
     source = "remote";
+  } else if (cached?.source === "remote") {
+    // The download failed after the meta check saw a new snapshot. The copy in
+    // memory is still newer than the bundled one; keep it and retry later.
+    cached = { ...cached, at: Date.now() };
+    return cached;
   } else {
     const local = await readLocalSnapshot();
     buf = local.buf;

@@ -14,6 +14,9 @@ const FETCH_URL = `/api/markets?limit=${MAX_ROWS}`;
 type Props = {
   initialRows: TableRow[];
   initialSnapshotAt: string;
+  /** Epoch ms when the server rendered initialRows. The home page is an ISR
+   *  copy up to 30 minutes old, so a stale copy is refreshed on mount. */
+  renderedAt?: number;
   liveCount: number;
   totalVolume24h: number;
 };
@@ -28,6 +31,7 @@ const compact24h = new Intl.NumberFormat("en-US", {
 export function HomeShell({
   initialRows,
   initialSnapshotAt,
+  renderedAt,
   liveCount: initialLiveCount,
   totalVolume24h: initialTotalVolume24h,
 }: Props) {
@@ -87,7 +91,13 @@ export function HomeShell({
       if (!document.hidden) refresh();
     }
 
-    scheduleNext();
+    // Refetch at once when the server copy is older than one refresh interval,
+    // so a 30-minute-old ISR render doesn't show old prices for a minute.
+    if (renderedAt !== undefined && Date.now() - renderedAt > REFRESH_MS) {
+      refresh();
+    } else {
+      scheduleNext();
+    }
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       cancelled = true;

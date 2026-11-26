@@ -5,8 +5,10 @@ import { Footer } from "@/components/Footer";
 import { WatchlistsView } from "@/components/WatchlistsView";
 import { getMarkets } from "@/lib/data";
 
-// ISR: renders from the committed snapshot; stars/ordering are client-side.
-export const revalidate = 60;
+// ISR (30 min): renders 500 rows from the committed snapshot, which changes a
+// few times a day; stars/ordering are client-side. A 60 s window only
+// re-rendered the same data.
+export const revalidate = 1800;
 
 export const metadata: Metadata = {
   title: "Watchlists · Auspex",
