@@ -1,15 +1,16 @@
 "use client";
 
+import { fetchUserTrades } from "./dataApi";
 import { usePolledResource } from "./usePolledResource";
 import type { Trade } from "./walletPnl";
 
-const HOST = "https://data-api.polymarket.com";
-// The data-api /trades endpoint caps at 500 per page. We pull `MAX_PAGES`
-// pages then stop. 500 × 5 = 2500 trades — enough for the 30d window we
-// care about on typical active wallets. Heavy whales may have older
-// trades that won't appear in the curve; acceptable for v1.
+// 5 pages of 500 is enough for the 30-day window we care about on typical
+// active wallets. Heavy whales may have older trades that won't appear in the
+// curve.
 const MAX_PAGES = 5;
 const PAGE_LIMIT = 500;
+/** Trades loaded at most. An account that reaches it probably has older ones. */
+export const TRADES_LIMIT = MAX_PAGES * PAGE_LIMIT;
 const REFRESH_MS = 60_000;
 
 type State = {
@@ -19,44 +20,19 @@ type State = {
 };
 
 /**
- * Fetch the full trade history for a Polymarket proxy address by paginating
- * data-api `/trades?user=…&limit=500&offset=…` until the response is short
- * or we hit the page cap. Auto-refreshes every minute. `trades: null` means
- * still loading the first page — distinguishes loading from empty.
- *
- * Built on the shared usePolledResource (interval + cancellation + keep-prev-
- * on-error are handled there); this hook just supplies the paginating fetcher.
+ * The trade history of a Polymarket account, up to the page cap. Refreshes
+ * every minute. `trades: null` means the first load isn't done yet, which
+ * distinguishes loading from empty.
  */
 export function useWalletTrades(
   proxy: `0x${string}` | null | undefined,
 ): State {
   const { data, loading, error } = usePolledResource<Trade[]>(
-    async (cancelled) => {
-      const accumulator: Trade[] = [];
-      for (let page = 0; page < MAX_PAGES; page++) {
-        const offset = page * PAGE_LIMIT;
-        // takerOnly defaults to true upstream; false so maker fills count in
-        // FIFO cost basis (otherwise a later SELL looks unmatched → $0 P&L).
-        const url = `${HOST}/trades?user=${proxy}&limit=${PAGE_LIMIT}&offset=${offset}&takerOnly=false`;
-        const r = await fetch(url, { cache: "no-store" });
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        const json: unknown = await r.json();
-        if (cancelled()) return accumulator;
-        // Validate shape before subscripting. Distinguishes "wallet has no
-        // trades" (empty array) from "API returned something unexpected"
-        // (anything else) — the latter must surface as an error, not silently
-        // become an empty list.
-        if (!Array.isArray(json)) {
-          throw new Error(
-            "Unexpected response shape from /trades (expected array)",
-          );
-        }
-        if (json.length === 0) break;
-        accumulator.push(...(json as Trade[]));
-        if (json.length < PAGE_LIMIT) break;
-      }
-      return accumulator;
-    },
+    () =>
+      fetchUserTrades(proxy as string, {
+        limit: PAGE_LIMIT,
+        maxPages: MAX_PAGES,
+      }),
     { intervalMs: REFRESH_MS, enabled: !!proxy, deps: [proxy] },
   );
 

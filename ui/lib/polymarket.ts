@@ -1,4 +1,5 @@
 import {
+  ApiError,
   AssetType,
   Chain,
   ClobClient,
@@ -7,11 +8,20 @@ import {
   SignatureTypeV2,
   type ApiKeyCreds,
   type BalanceAllowanceResponse,
+  type SignedOrder,
   type TickSize,
 } from "@polymarket/clob-client-v2";
 import type { WalletClient } from "viem";
 import type { ProxyType } from "./polymarketDerive";
 import { BUILDER_CODE } from "./builder";
+import {
+  CLOB_HOST,
+  parseBookInfo,
+  readBookToSign,
+  type MarketVersion,
+} from "./marketInfo";
+import { marketPriceLimit } from "./orderBook";
+import { TICK_SIZES } from "./tick";
 
 /** Map a derived Polymarket account kind to the CLOB signature type its orders
  *  must be signed with. Unknown/missing → POLY_1271 (the deposit-wallet flow),
@@ -32,7 +42,8 @@ function sigTypeFor(proxyType?: ProxyType): SignatureTypeV2 {
 // re-export it so existing importers of `@/lib/polymarket` keep working.
 export { BUILDER_CODE };
 
-export const CLOB_HOST = "https://clob.polymarket.com";
+export { CLOB_HOST };
+export type { MarketVersion };
 export const POLYMARKET_CHAIN: Chain = Chain.POLYGON;
 
 // Storage prefixes are intentionally frozen at the pre-rebrand value: users
@@ -139,10 +150,13 @@ export function writeCachedCreds(
   }
 }
 
-// Dedupe concurrent derivations across components: every call for the same
-// (signer, funder) pair shares one underlying `createOrDeriveApiKey` request
-// so the user only ever sees one wallet-sign prompt per session.
-const inFlightDerivations = new Map<string, Promise<ApiKeyCreds>>();
+// Sign-ins that wait for the wallet. Coming back to an account while its prompt
+// is still open uses that prompt. A wallet that was connected again gets a new
+// one, because it may never answer the old one.
+const inFlightDerivations = new Map<
+  string,
+  { walletClient: WalletClient; creds: Promise<ApiKeyCreds> }
+>();
 
 /** First-time auth: derive (or re-use) the L2 API key bound to the funder. */
 export async function ensureCreds(
@@ -156,14 +170,11 @@ export async function ensureCreds(
 
   const key = `${signerAddress.toLowerCase()}.${funderAddress.toLowerCase()}`;
   const existing = inFlightDerivations.get(key);
-  if (existing) return existing;
+  if (existing?.walletClient === walletClient) return existing.creds;
 
   const promise = (async () => {
-    // IMPORTANT: bootstrap MUST NOT use throwOnError. createOrDeriveApiKey
-    // calls createApiKey first; if the user already has a key, the server
-    // returns a non-error response with .key empty and the SDK falls back to
-    // deriveApiKey. With throwOnError on, a 400 from create throws before the
-    // fallback runs and derivation fails for any returning user.
+    // Without throwOnError, a refused request comes back with an empty key,
+    // which is how an account without one is told apart below.
     const bootstrap = new ClobClient({
       host: CLOB_HOST,
       chain: POLYMARKET_CHAIN,
@@ -172,20 +183,26 @@ export async function ensureCreds(
       funderAddress,
     });
     try {
-      const creds = await bootstrap.createOrDeriveApiKey();
+      // Each request needs its own signature. Anyone who has traded on
+      // polymarket.com has a key already, so asking for that one first keeps it
+      // to a single prompt. The SDK's createOrDeriveApiKey does it the other
+      // way round, which costs all of them two.
+      let creds = await bootstrap.deriveApiKey();
+      if (!creds?.key) creds = await bootstrap.createApiKey();
       if (!creds?.key || !creds?.secret || !creds?.passphrase) {
         throw new Error(
-          "Polymarket auth returned empty credentials. Check that your deposit-wallet address is correct and that you've completed onboarding at polymarket.com.",
+          "Polymarket didn't accept the sign-in. Check your connection and your computer's clock, then try again.",
         );
       }
       writeCachedCreds(signerAddress, funderAddress, creds);
       return creds;
     } finally {
-      // release the lock once the derivation settles (success or failure)
-      inFlightDerivations.delete(key);
+      if (inFlightDerivations.get(key)?.walletClient === walletClient) {
+        inFlightDerivations.delete(key);
+      }
     }
   })();
-  inFlightDerivations.set(key, promise);
+  inFlightDerivations.set(key, { walletClient, creds: promise });
   return promise;
 }
 
@@ -230,186 +247,290 @@ export function writeFunderAddress(
 
 export const FUNDER_CHANGED_EVENT = FUNDER_CHANGE_EVENT;
 
+/** The outcome shares a balance query is about. */
+export type ShareToken = { tokenId: string; version: MarketVersion };
+
+/** Shares of v2 markets are a separate asset type. The SDK's enum doesn't list
+ *  it, but its request passes the value through unchanged. */
+function balanceQuery(token?: ShareToken) {
+  if (!token) return { asset_type: AssetType.COLLATERAL };
+  return {
+    asset_type:
+      token.version === "v2"
+        ? ("CONDITIONAL-V2" as AssetType)
+        : AssetType.CONDITIONAL,
+    token_id: token.tokenId,
+  };
+}
+
+/** pUSD balance of the linked account, or its balance of `token` when given.
+ *  Amounts are in millionths for both. */
 export async function getBalanceAllowance(
   client: ClobClient,
-  tokenId?: string,
+  token?: ShareToken,
 ): Promise<BalanceAllowanceResponse> {
-  return client.getBalanceAllowance({
-    asset_type: tokenId ? AssetType.CONDITIONAL : AssetType.COLLATERAL,
-    token_id: tokenId,
-  });
+  return client.getBalanceAllowance(balanceQuery(token));
 }
 
-/** Approve the Polymarket exchange to pull collateral (or, with `tokenId`,
- *  the named conditional token) from the user's deposit wallet. Sends an
- *  on-chain transaction via the SDK; resolves after confirmation.
- *
- *  Use this in onboarding ("Activate trading") and as an inline recovery
- *  when an order is blocked by zero allowance. The SDK picks a near-max
- *  allowance amount internally. */
-export async function updateAllowance(
+/** Ask Polymarket to re-read a balance and its approvals from the chain. This
+ *  only refreshes Polymarket's cached copy: it signs nothing and grants no
+ *  approval. Call it after a deposit or a new approval. */
+export async function refreshBalanceAllowance(
   client: ClobClient,
-  tokenId?: string,
+  token?: ShareToken,
 ): Promise<void> {
-  await client.updateBalanceAllowance({
-    asset_type: tokenId ? AssetType.CONDITIONAL : AssetType.COLLATERAL,
-    token_id: tokenId,
-  });
+  await client.updateBalanceAllowance(balanceQuery(token));
 }
 
-export type PlaceOrderInput = {
-  client: ClobClient;
-  tokenID: string;
-  price: number;
-  size: number;
-  side: Side;
-  /** Omit to let the SDK fetch the market's authoritative tick. Only pass a
-   *  value obtained from the CLOB itself — gamma/snapshot ticks are stale for
-   *  some markets and a wrong declared tick makes the SDK reject valid
-   *  prices ("invalid price"). */
-  tickSize?: TickSize;
-  negRisk: boolean;
-  expirationSeconds?: number;
+/** An order names its outcome as `positionID` on v2 markets, which makes the
+ *  SDK sign for the new exchange, and as `tokenID` on older ones. */
+function orderAsset(tokenID: string, version: MarketVersion) {
+  return version === "v2" ? { positionID: tokenID } : { tokenID };
+}
+
+/** What became of an order, as far as Polymarket's reply says. */
+export type OrderReply = {
+  /**
+   * - "traded": it was filled, at least in part. The rest of a limit order waits
+   *   in the order book, the rest of a market order is dropped.
+   * - "waiting": a limit order that nobody has accepted yet.
+   * - "held": the market delays orders. This one trades when the delay is over.
+   * - "nothing": a market order that found nobody on the other side.
+   */
+  outcome: "traded" | "waiting" | "held" | "nothing";
+  /** Shares traded, and the dollars for them before the fee. Null when the reply
+   *  doesn't say. */
+  shares: number | null;
+  usd: number | null;
 };
 
-/** The CLOB's authoritative minimum tick for a token. Returns null on any
- *  failure OR on a value outside the SDK's known tick set — callers then omit
- *  tickSize and let the SDK resolve it. The whitelist matters: tickToString
- *  coerces unknown values to "0.01", so passing through an unexpected tick
- *  would silently re-create the wrong-declaration bug this exists to fix. */
-export async function fetchClobTickSize(
-  tokenID: string,
-): Promise<number | null> {
-  try {
-    const r = await fetch(
-      `${CLOB_HOST}/tick-size?token_id=${encodeURIComponent(tokenID)}`,
-      { cache: "no-store" },
+/** Sending an order failed in a way that leaves open whether Polymarket got it.
+ *  A second try could trade twice. */
+export class OrderUnconfirmed extends Error {
+  constructor() {
+    super(
+      "Polymarket didn't confirm your order. It may have gone through, so check your portfolio and open orders before you try again.",
     );
-    if (!r.ok) return null;
-    const j = (await r.json()) as { minimum_tick_size?: number };
-    const t = j?.minimum_tick_size;
-    if (typeof t !== "number") return null;
-    return TICK_SIZES.includes(t.toString() as TickStr) ? t : null;
-  } catch {
-    return null;
   }
+}
+
+function amountOf(v: unknown): number | null {
+  // An empty amount means that the reply doesn't say, not zero.
+  const n =
+    typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : NaN;
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+export function readOrderReply(
+  reply: unknown,
+  order: {
+    type: OrderType.GTC | OrderType.FAK;
+    side: Side;
+    /** What the order gives away: dollars in a buy, shares in a sell. */
+    offers: number;
+  },
+): OrderReply {
+  const r = (reply ?? {}) as Record<string, unknown>;
+  const status = String(r.status ?? "").toLowerCase();
+  if (status === "delayed") return { outcome: "held", shares: null, usd: null };
+
+  let gave = amountOf(r.makingAmount);
+  let got = amountOf(r.takingAmount);
+  // No order gives more than it offers, so a larger amount is in millionths.
+  const most = order.offers * 1.01 + 0.01;
+  if (gave != null && got != null && gave > most) {
+    gave /= 1e6;
+    got /= 1e6;
+  }
+  const filled = gave != null && got != null && gave > 0 && got > 0;
+  if (!filled && status !== "matched") {
+    if (order.type === OrderType.GTC) {
+      return { outcome: "waiting", shares: null, usd: null };
+    }
+    if (gave === 0) return { outcome: "nothing", shares: 0, usd: 0 };
+  }
+  if (!filled || gave! > most) {
+    return { outcome: "traded", shares: null, usd: null };
+  }
+  return order.side === Side.BUY
+    ? { outcome: "traded", shares: got, usd: gave }
+    : { outcome: "traded", shares: gave, usd: got };
+}
+
+/** Errors that come with a 5xx status although the order was turned down.
+ *  https://docs.polymarket.com/resources/error-codes */
+const TURNED_DOWN =
+  /order timed out|no matching orders|filled or killed|rounding issues|discrepancy|trading is currently|post.only mode/i;
+
+function mayHaveArrived(e: unknown): boolean {
+  // Everything that goes wrong before the order is sent is another error.
+  if (!(e instanceof ApiError)) return false;
+  if (/could not process order/i.test(e.message)) return true;
+  if (TURNED_DOWN.test(e.message)) return false;
+  const status = e.status ?? Number(/status code (\d{3})/.exec(e.message)?.[1]);
+  return !(status < 500); // no status at all: the connection broke
+}
+
+/** How long to wait for Polymarket's answer to an order. */
+const REPLY_WAIT_MS = 30_000;
+
+async function send(
+  client: ClobClient,
+  sign: () => Promise<SignedOrder>,
+  type: OrderType.GTC | OrderType.FAK,
+) {
+  for (let attempt = 1; ; attempt++) {
+    const order = await sign();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const reply = await Promise.race([
+        client.postOrder(order, type),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new OrderUnconfirmed()),
+            REPLY_WAIT_MS,
+          );
+        }),
+      ]);
+      if (reply?.success === false || (reply?.errorMsg && !reply.orderID)) {
+        throw new Error(reply.errorMsg || "Polymarket refused the order.");
+      }
+      return reply;
+    } catch (e) {
+      // Polymarket has moved to a new order format. The client has noted that,
+      // so signing once more gives the right one.
+      const outdated =
+        e instanceof ApiError && /order_version_mismatch/.test(e.message);
+      if (outdated && attempt === 1) continue;
+      throw mayHaveArrived(e) ? new OrderUnconfirmed() : e;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
+
+type OrderInput = {
+  client: ClobClient;
+  tokenID: string;
+  side: Side;
+  /** Contract version and price step from the market's order book. Leave them
+   *  out when that hasn't just been read: it is then read before signing. */
+  version?: MarketVersion | null;
+  tick?: number | null;
+  /** Leave out when unknown: the SDK then asks Polymarket. */
+  negRisk?: boolean;
+};
+
+/** The SDK remembers the first price step it sees and rounds to it, although a
+ *  market's step gets finer when its price nears 0 or 1. So it is always given
+ *  the current one. */
+async function marketToSign(
+  tokenID: string,
+  version?: MarketVersion | null,
+  tick?: number | null,
+): Promise<{ version: MarketVersion; tickSize: TickSize }> {
+  const info =
+    version && tick ? null : parseBookInfo(await readBookToSign(tokenID));
+  const step = tick ?? info?.tickSize;
+  const tickSize = TICK_SIZES.find((t) => Number(t) === step);
+  if (!tickSize) {
+    throw new Error(
+      "Auspex doesn't know this market's price steps yet, so nothing was signed. You can trade it on Polymarket.",
+    );
+  }
+  return { version: version ?? info!.version, tickSize };
 }
 
 export async function placeLimitOrder({
   client,
   tokenID,
+  version,
   price,
   size,
   side,
-  tickSize,
+  tick,
   negRisk,
-  expirationSeconds,
-}: PlaceOrderInput) {
-  return client.createAndPostOrder(
-    {
-      tokenID,
-      price,
-      size,
-      side,
-      builderCode: BUILDER_CODE,
-      ...(expirationSeconds ? { expiration: expirationSeconds } : {}),
-    },
-    { tickSize, negRisk },
-    OrderType.GTC,
+}: OrderInput & { price: number; size: number }): Promise<OrderReply> {
+  const market = await marketToSign(tokenID, version, tick);
+  // The SDK would round such a price without saying so.
+  const steps = price / Number(market.tickSize);
+  if (Math.abs(steps - Math.round(steps)) > 1e-6) {
+    throw new Error(
+      `Prices in this market move in steps of $${market.tickSize}. Nothing was signed. Change your price and try again.`,
+    );
+  }
+  const type = OrderType.GTC;
+  const reply = await send(
+    client,
+    () =>
+      client.createOrder(
+        {
+          ...orderAsset(tokenID, market.version),
+          price,
+          size,
+          side,
+          builderCode: BUILDER_CODE,
+        },
+        { tickSize: market.tickSize, negRisk },
+      ),
+    type,
   );
+  return readOrderReply(reply, {
+    type,
+    side,
+    offers: side === Side.BUY ? size * price : size,
+  });
 }
 
-export type PlaceMarketOrderInput = {
-  client: ClobClient;
-  tokenID: string;
-  /** BUY: USD amount to spend. SELL: shares to sell. */
-  amount: number;
-  side: Side;
-  /** Omit when the market isn't in our snapshot: the SDK then fetches the
-   *  market's real tick size. Passing a guessed tick is dangerous — the SDK
-   *  validates prices against it, so a 0.01 guess on a 0.001-tick market
-   *  rejects perfectly valid 0.999 closes ("invalid price"). */
-  tickSize?: TickSize;
-  negRisk: boolean;
-  /** Worst acceptable price. When omitted the SDK derives the marketable
-   *  price from the live book. Pass an explicit in-band price to skip the
-   *  book walk (e.g. clamped closes at the band edge). */
-  price?: number;
-};
-
-/**
- * Classify a Fill-and-Kill order response by whether it matched anything.
- *
- * We deliberately do NOT derive a fill *fraction* from `OrderResponse.making
- * Amount`. It's a 6-decimal fixed-point string (Polymarket amounts are 6dp),
- * but the refreshed portfolio is the authoritative residual, so scaling it to
- * compare against a position size buys nothing and risks a wrong "partial"
- * claim. The only signal we take is the coarse one: did anything match?
- *
- * The trap this guards: the CLOB's success response can carry makingAmount as
- * an EMPTY string (documented), and `Number("") === 0` — so an empty/whitespace
- * value must NOT read as a zero fill, or a genuine close would be mislabeled
- * "nothing filled / position unchanged". We return `nofill` ONLY for an
- * explicit, non-empty numeric zero (e.g. "0", "0.000000", or 0). Anything else
- * — a real match, an empty/absent field, or a non-numeric value — is `placed`,
- * and the caller defers completeness to the refreshed portfolio.
- *
- * Note the `nofill` reading (makingAmount 0 ⇒ nothing matched) is the natural
- * semantics but is not spec-guaranteed, so the caller's copy points at the
- * portfolio rather than flatly asserting the position is unchanged.
- */
-export function classifyFakFill(resp: unknown): "nofill" | "placed" {
-  const raw = (resp as { makingAmount?: unknown } | null | undefined)
-    ?.makingAmount;
-  if (typeof raw === "number") {
-    return Number.isFinite(raw) && raw === 0 ? "nofill" : "placed";
-  }
-  if (typeof raw === "string") {
-    const s = raw.trim();
-    if (s === "") return "placed"; // empty ≠ zero — Number("") === 0 is a trap
-    const n = Number(s);
-    return Number.isFinite(n) && n === 0 ? "nofill" : "placed";
-  }
-  return "placed";
-}
-
-/** Submit a Fill-and-Kill market order: take whatever the book offers up to
- *  `amount`, cancel the rest. Builder-code-attributed like limit orders. */
+/** Submit a Fill-and-Kill market order: take what the book offers for `amount`
+ *  up to a price limit, and drop the rest. */
 export async function placeMarketOrder({
   client,
   tokenID,
+  version,
   amount,
   side,
-  tickSize,
+  tick,
   negRisk,
-  price,
-}: PlaceMarketOrderInput) {
-  return client.createAndPostMarketOrder(
-    {
-      tokenID,
-      amount,
-      side,
-      builderCode: BUILDER_CODE,
-      ...(price != null ? { price } : {}),
-    },
-    { tickSize, negRisk },
-    OrderType.FAK,
+  worstPrice,
+  balanceUsd,
+}: OrderInput & {
+  /** BUY: USD amount to spend. SELL: shares to sell. */
+  amount: number;
+  /** The last price the order needs, by the book the user saw. It may trade a
+   *  little beyond that: see marketPriceLimit. */
+  worstPrice: number;
+  /** BUY only: the account's pUSD. When the amount plus Polymarket's fee would
+   *  exceed it, the SDK lowers the amount so the order isn't refused. */
+  balanceUsd?: number;
+}): Promise<OrderReply> {
+  const market = await marketToSign(tokenID, version, tick);
+  const limit = marketPriceLimit(
+    side === Side.BUY ? "buy" : "sell",
+    worstPrice,
+    Number(market.tickSize),
   );
+  const type = OrderType.FAK;
+  const reply = await send(
+    client,
+    () =>
+      client.createMarketOrder(
+        {
+          ...orderAsset(tokenID, market.version),
+          amount,
+          side,
+          price: limit,
+          orderType: type,
+          builderCode: BUILDER_CODE,
+          ...(side === Side.BUY && balanceUsd != null
+            ? { userUSDCBalance: balanceUsd }
+            : {}),
+        },
+        { tickSize: market.tickSize, negRisk },
+      ),
+    type,
+  );
+  return readOrderReply(reply, { type, side, offers: amount });
 }
 
 export { Side, OrderType };
-
-// Set of valid Polymarket tick sizes — the SDK's TickSize type is a string
-// union. Re-exported here so order-placing callers can normalize their own
-// numeric tickSize (e.g. from the snapshot) into the right string form.
-export const TICK_SIZES = ["0.0001", "0.001", "0.01", "0.1"] as const;
-export type TickStr = (typeof TICK_SIZES)[number];
-
-/** Normalize a numeric tick size (or null) into the SDK's string form.
- *  Falls back to "0.01" when input is missing or doesn't match a known
- *  tick — almost every Polymarket binary market uses 0.01 anyway. */
-export function tickToString(t: number | null | undefined): TickStr {
-  if (t == null) return "0.01";
-  const s = t.toString();
-  return (TICK_SIZES.includes(s as TickStr) ? s : "0.01") as TickStr;
-}

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { getMarkets, getMarketsByIds, getSnapshotMeta } from "@/lib/data";
+import { getMarketsByIds, getRankedMarkets, getSnapshotMeta } from "@/lib/data";
+import { chipFamily } from "@/lib/families";
 import { getLivePrices } from "@/lib/livePrices";
 import { applyLivePrices } from "@/lib/liveOverlay";
 import type { TableRow } from "@/lib/types";
@@ -17,9 +18,8 @@ async function withLivePrices(
   return { rows: overlaid, pricesAt: new Date(live.fetchedAt).toISOString() };
 }
 
-// Cap how many ids a single ?ids= request may ask about — keeps the lookup
-// bounded and the URL sane (the Trigger Radar watcher is the only caller and
-// only ever asks about the user's handful of armed alerts).
+// Cap how many ids a single ?ids= request may ask about, to keep the lookup
+// bounded and the URL sane. lib/useMarketRows.ts splits longer lists.
 const MAX_IDS = 200;
 
 export async function GET(request: Request) {
@@ -31,8 +31,8 @@ export async function GET(request: Request) {
   const { snapshotAt } = await getSnapshotMeta();
 
   // By-id mode: return exactly these markets (full rows), regardless of volume
-  // rank. Powers Trigger Radar so an alert armed on a low-volume market still
-  // gets evaluated. Ranking/limit/family params are ignored in this mode.
+  // rank. Powers price alerts and watchlists, which can hold low-volume
+  // markets. Ranking/limit/family params are ignored in this mode.
   const idsParam = url.searchParams.get("ids");
   if (idsParam) {
     const ids = idsParam
@@ -59,15 +59,20 @@ export async function GET(request: Request) {
     );
   }
 
+  // Optional filters: ?family= takes a subtype (fdv_after_launch also covers
+  // token_launch, as in the screener), ?q= words from the question.
   const family = url.searchParams.get("family");
+  const text = url.searchParams.get("q")?.trim().toLowerCase();
   const limit = Math.min(
     Number(url.searchParams.get("limit") ?? "500") || 500,
     5000,
   );
 
-  const all = await getMarkets();
-  const ranked = [...all].sort((a, b) => b.volumeTotal - a.volumeTotal);
-  const filtered = family ? ranked.filter((r) => r.family === family) : ranked;
+  const filtered = (await getRankedMarkets()).filter(
+    (r) =>
+      (!family || r.family === family || chipFamily(r.family) === family) &&
+      (!text || r.question.toLowerCase().includes(text)),
+  );
   const slice = filtered.slice(0, limit);
   // Overlay live prices on just the returned slice, not the full 5k set.
   const { rows: markets, pricesAt } = await withLivePrices(slice);

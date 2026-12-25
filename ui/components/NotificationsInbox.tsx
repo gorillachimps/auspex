@@ -68,7 +68,7 @@ export function NotificationsInbox() {
       </button>
 
       {open ? (
-        <div className="absolute right-0 top-9 z-40 w-80 rounded-md border border-border-strong bg-surface shadow-xl">
+        <div className="fixed inset-x-3 top-14 z-40 rounded-md border border-border-strong bg-surface shadow-xl sm:absolute sm:inset-x-auto sm:right-0 sm:top-9 sm:w-80">
           <div className="flex items-center justify-between border-b border-border px-3 py-2">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted">
               Activity

@@ -21,8 +21,7 @@ type Props = {
 /**
  * "Pay with card" — opens a MoonPay buy widget (signed server-side so the
  * destination is the user's Polymarket account and can't be edited) in a new
- * tab, mirroring the BridgeButton hand-off. Renders nothing until MoonPay is
- * configured.
+ * tab. Renders nothing until MoonPay is configured.
  */
 export function OnrampButton({
   toAddress,
@@ -46,7 +45,7 @@ export function OnrampButton({
       const { url } = (await r.json()) as { url: string };
       window.open(url, "_blank", "noopener,noreferrer");
     } catch {
-      // Fail quietly — the bridge option remains available alongside.
+      // Fail quietly: the deposit addresses are shown alongside.
     } finally {
       setLoading(false);
     }

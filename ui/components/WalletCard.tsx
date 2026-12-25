@@ -2,6 +2,7 @@
 
 import { useMemo } from "react";
 import { ExternalLink } from "lucide-react";
+import { countText, stageOf } from "@/lib/dataApi";
 import { useUserPositions } from "@/lib/useUserPositions";
 import { useWalletTrades } from "@/lib/useWalletTrades";
 import { computeWalletPnl } from "@/lib/walletPnl";
@@ -35,11 +36,12 @@ export function WalletCard({ wallet }: Props) {
 
   const loading =
     tradesState.trades == null || positionsState.positions == null;
+  const pending = tradesState.error || positionsState.error ? "—" : "…";
 
   return (
     <a
       href={`/wallets/${wallet.address}`}
-      className="block rounded-md border border-border bg-surface/40 p-4 transition-colors hover:bg-surface-2/40"
+      className="block min-w-0 rounded-md border border-border bg-surface/40 p-4 transition-colors hover:bg-surface-2/40"
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
@@ -66,20 +68,29 @@ export function WalletCard({ wallet }: Props) {
       <div className="mt-3 grid grid-cols-3 gap-3 text-[11px]">
         <Stat
           label="30d realized"
-          value={loading ? "…" : fmtSignedUSD(pnl?.realized30d ?? 0)}
+          value={
+            loading
+              ? pending
+              : pnl && pnl.closedCount > 0
+                ? fmtSignedUSD(pnl.realized30d)
+                : "—" // nothing sold, so nothing realized
+          }
           tone={signTone(pnl?.realized30d ?? 0)}
         />
         <Stat
           label="Unrealized"
-          value={loading ? "…" : fmtSignedUSD(pnl?.unrealized ?? 0)}
+          value={loading ? pending : fmtSignedUSD(pnl?.unrealized ?? 0)}
           tone={signTone(pnl?.unrealized ?? 0)}
         />
         <Stat
           label="Open"
           value={
             loading
-              ? "…"
-              : `${positionsState.positions?.length ?? 0}`
+              ? pending
+              : countText(
+                  positionsState.positions ?? [],
+                  (p) => stageOf(p) === "open",
+                )
           }
           hint={
             !loading && pnl && pnl.closedCount > 0

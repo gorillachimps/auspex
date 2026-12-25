@@ -3,7 +3,7 @@
  *
  * Runs in CI (.github/workflows/leaderboard-stats.yml, daily). The public
  * leaderboard API only gives profit/volume per wallet; win-rate + sample size
- * need each wallet's full /trades history — a ~80-wallet fan-out that does NOT
+ * need each wallet's full trade history — a ~80-wallet fan-out that does NOT
  * belong in a per-render client fetch, so we batch it here on a schedule and
  * serve the result as a static file (redeployed on each commit, so no staleness).
  *
@@ -14,12 +14,13 @@
  * Run locally:  npx tsx scripts/build-leaderboard-stats.ts   (from ui/)
  */
 import { readFile, writeFile } from "node:fs/promises";
+import { fetchUserTrades } from "../lib/dataApi";
 import { computeWalletPnl, type Trade } from "../lib/walletPnl";
 
 const DATA = "https://data-api.polymarket.com";
 const UA = "auspex-leaderboard-stats/1.0 (+https://auspex.to)";
-const PAGE_LIMIT = 500;
-const MAX_PAGES = 5; // ≤2500 trades/wallet — matches lib/useWalletTrades
+// ≤2500 trades/wallet — matches lib/useWalletTrades
+const TRADES = { limit: 500, maxPages: 5 };
 const BATCH = 6; // wallet fan-out concurrency — polite to the data API
 const ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
 
@@ -65,32 +66,6 @@ async function leaderboardWallets(): Promise<string[]> {
   return out;
 }
 
-async function fetchTrades(wallet: string): Promise<Trade[]> {
-  const acc: Trade[] = [];
-  for (let page = 0; page < MAX_PAGES; page++) {
-    const json = await getJson(
-      // takerOnly defaults to true upstream — false so maker fills count too.
-      `${DATA}/trades?user=${wallet}&limit=${PAGE_LIMIT}&offset=${page * PAGE_LIMIT}&takerOnly=false`,
-    );
-    if (!Array.isArray(json) || json.length === 0) break;
-    for (const t of json) {
-      if (!t || typeof t !== "object") continue;
-      const r = t as Record<string, unknown>;
-      acc.push({
-        proxyWallet: String(r.proxyWallet ?? wallet),
-        side: r.side === "SELL" ? "SELL" : "BUY",
-        asset: String(r.asset ?? ""),
-        conditionId: String(r.conditionId ?? ""),
-        size: Number(r.size),
-        price: Number(r.price),
-        timestamp: Number(r.timestamp),
-      });
-    }
-    if (json.length < PAGE_LIMIT) break;
-  }
-  return acc;
-}
-
 function statFor(trades: Trade[]): WalletStat {
   const pnl = computeWalletPnl(trades, []); // no positions → realized + counts only
   return {
@@ -105,18 +80,38 @@ async function main() {
   const wallets = await leaderboardWallets();
   console.log(`Computing stats for ${wallets.length} leaderboard wallets…`);
   const stats: Record<string, WalletStat> = {};
+  let firstError: unknown = null;
 
   for (let i = 0; i < wallets.length; i += BATCH) {
     const batch = wallets.slice(i, i + BATCH);
     const results = await Promise.allSettled(
-      batch.map(async (w) => [w, statFor(await fetchTrades(w))] as const),
+      batch.map(
+        async (w) =>
+          [
+            w,
+            statFor(
+              await fetchUserTrades(w, TRADES, { headers: { "user-agent": UA } }),
+            ),
+          ] as const,
+      ),
     );
     for (const res of results) {
       if (res.status === "fulfilled") stats[res.value[0]] = res.value[1];
       // a wallet that errors is simply omitted — the card falls back to
       // profit/volume-only, never a broken render
+      else firstError ??= res.reason;
     }
     console.log(`  …${Math.min(i + BATCH, wallets.length)}/${wallets.length}`);
+  }
+
+  // Stop here when most lookups failed, so the last good file stays published
+  // and the job shows up as failed. An API change once left this file empty for
+  // weeks because every failure was treated as "no stats".
+  const done = Object.keys(stats).length;
+  if (done < wallets.length / 2) {
+    throw new Error(
+      `only ${done} of ${wallets.length} wallets loaded (first error: ${String(firstError)})`,
+    );
   }
 
   const dest = new URL("../public/leaderboard-stats.json", import.meta.url);

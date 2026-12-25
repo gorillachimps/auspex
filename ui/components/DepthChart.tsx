@@ -3,11 +3,14 @@
 import { useMemo } from "react";
 import { cn } from "@/lib/cn";
 import { fmtImpliedPct, fmtShares } from "@/lib/format";
+import { outcomeName, type TableRow } from "@/lib/types";
 import { useLiveBook } from "@/lib/useLiveMarket";
 
 type Props = {
   tokenYes: string | null;
   tokenNo: string | null;
+  /** Names of the outcomes when they aren't Yes and No. */
+  outcomes: TableRow["outcomes"];
   /** Show liquidity within ± this many cents of the mid price. Default 10¢. */
   windowCents?: number;
 };
@@ -22,7 +25,12 @@ type Props = {
  * Subscribes to the same WS feed as OrderBookView via useLiveBook — the
  * singleton WS dedupes the connection.
  */
-export function DepthChart({ tokenYes, tokenNo, windowCents = 10 }: Props) {
+export function DepthChart({
+  tokenYes,
+  tokenNo,
+  outcomes,
+  windowCents = 10,
+}: Props) {
   const yesBook = useLiveBook(tokenYes);
   // NO book reserved for future "both sides" mode — not rendered today.
   // Kept subscribed so the WS layer warms the cache for the toggle in
@@ -89,7 +97,7 @@ export function DepthChart({ tokenYes, tokenNo, windowCents = 10 }: Props) {
     return (
       <section className="rounded-md border border-border bg-surface/40 p-4">
         <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted-2">
-          Depth chart · YES
+          Depth chart · {outcomeName({ outcomes }, "yes")}
         </div>
         <p className="py-6 text-center text-[12px] text-muted">
           Waiting for live book…
@@ -156,7 +164,7 @@ export function DepthChart({ tokenYes, tokenNo, windowCents = 10 }: Props) {
     <section className="rounded-md border border-border bg-surface/40 p-4">
       <div className="mb-2 flex items-baseline justify-between gap-3">
         <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-2">
-          Depth chart · YES
+          Depth chart · {outcomeName({ outcomes }, "yes")}
         </div>
         <div className="text-[10px] text-muted-2">
           ±{windowCents}¢ around mid {fmtImpliedPct(data.mid)}

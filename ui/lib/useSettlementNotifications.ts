@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { stageOf } from "./dataApi";
 import { useClobSession } from "./useClobSession";
 import { addNotification } from "./useNotifications";
 import { useUserPositions } from "./useUserPositions";
@@ -8,9 +9,9 @@ import { useUserPositions } from "./useUserPositions";
 /**
  * Watches the user's positions for state transitions worth a notification:
  *
- *   - A position becomes `redeemable` (`false → true`): the market resolved
- *     in the user's favor and they can claim winnings. Emit a
- *     `redeemable` notification with a link to /portfolio.
+ *   - A position becomes `redeemable` (`false → true`): its market has settled,
+ *     for or against the user. Emit a notification that says what it pays and
+ *     links to /portfolio, where winnings are claimed.
  *
  *   - A position disappears from the list (size dropped to zero): the user
  *     closed out fully. We don't emit on this — the underlying SELL fill
@@ -87,11 +88,14 @@ export function useSettlementNotifications() {
       if (seen.has(key)) continue;
       seen.add(key);
       changed = true;
+      const won = stageOf(p) === "won";
       addNotification({
         id: `redeemable:${funder.toLowerCase()}:${p.conditionId}`,
-        kind: "redeemable",
-        title: "Market resolved — ready to claim",
-        body: `${p.title} · ${p.outcome} won. Open Polymarket to redeem your $${p.currentValue.toFixed(2)}.`,
+        kind: won ? "redeemable" : "settled",
+        title: won ? "Market settled: money to claim" : "Market settled",
+        body: won
+          ? `${p.title}: your ${p.outcome} shares pay $${p.currentValue.toFixed(2)}. Claim it in your portfolio.`
+          : `${p.title}: your ${p.outcome} shares are worth nothing.`,
         url: "/portfolio",
         ts: Date.now(),
       });

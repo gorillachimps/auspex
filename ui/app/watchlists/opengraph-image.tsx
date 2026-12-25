@@ -1,4 +1,5 @@
 import { ImageResponse } from "next/og";
+import { OgMark } from "@/components/og";
 
 export const alt = "Auspex · Watchlists";
 export const size = { width: 1200, height: 630 };
@@ -21,23 +22,7 @@ export default function Image() {
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
-          <div
-            style={{
-              width: 44,
-              height: 44,
-              borderRadius: 10,
-              background: "rgba(167,139,250,0.18)",
-              border: "1px solid rgba(167,139,250,0.4)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              fontWeight: 800,
-              fontSize: 24,
-              color: "#c4b5fd",
-            }}
-          >
-            H
-          </div>
+          <OgMark size={44} />
           <span style={{ display: "flex", fontWeight: 700, fontSize: 32, color: "#e6e8ee" }}>
             Auspex
           </span>
@@ -84,9 +69,8 @@ export default function Image() {
             maxWidth: 880,
           }}
         >
-          Pin the markets you care about. Sortable Δ-to-trigger and Resolution
-          Confidence bars. No account, no server — your watchlist lives in your
-          browser.
+          Star the markets you follow and see their odds, live price and end
+          date in one table. No account needed: the list stays in your browser.
         </div>
 
         <div style={{ flex: 1 }} />

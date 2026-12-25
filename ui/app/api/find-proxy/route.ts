@@ -274,14 +274,15 @@ async function isDeployed(
 const USDC_E = "0x2791bca1f2de4661ed88a30c99a7a9449aa84174";
 const PUSD = "0xc011a7e12a19f7b1f670d46f03b03f3342e82dfb";
 
-/** Balance (base units) of one token for an address, via Etherscan. Returns
- *  `null` when the balance could NOT be determined (rate limit / error / bad
+/** Balance (base units) of one token for an address, via Etherscan, tried up to
+ *  three times like isDeployed. Returns `null` when the balance could NOT be determined (rate limit / error / bad
  *  shape) — the caller must treat null as "couldn't check", never as zero, so a
  *  throttled tiebreak can't silently rank a funded account as empty. */
 async function tokenBalance(
   token: string,
   address: string,
   apiKey: string,
+  attempt = 0,
 ): Promise<bigint | null> {
   const url = new URL("https://api.etherscan.io/v2/api");
   url.searchParams.set("chainid", "137");
@@ -293,7 +294,6 @@ async function tokenBalance(
   url.searchParams.set("apikey", apiKey);
   try {
     const r = await fetch(url.toString(), { cache: "no-store" });
-    if (!r.ok) return null;
     const body = (await r.json()) as { status?: string; result?: unknown };
     // status "1" + numeric result is authoritative (result "0" = genuine zero).
     if (
@@ -303,10 +303,15 @@ async function tokenBalance(
     ) {
       return BigInt(body.result);
     }
-    return null; // NOTOK / throttle / unexpected shape → couldn't check
   } catch {
-    return null;
+    // network blip — fall through to retry
   }
+  // NOTOK / throttle / unexpected shape.
+  if (attempt < 2) {
+    await new Promise((res) => setTimeout(res, 400 * (attempt + 1)));
+    return tokenBalance(token, address, apiKey, attempt + 1);
+  }
+  return null;
 }
 
 /** Combined tradeable-collateral balance (USDC.e + pUSD). Returns null if
@@ -316,12 +321,20 @@ async function collateralBalance(
   address: string,
   apiKey: string,
 ): Promise<bigint | null> {
-  const [usdce, pusd] = await Promise.all([
-    tokenBalance(USDC_E, address, apiKey),
-    tokenBalance(PUSD, address, apiKey),
-  ]);
-  if (usdce === null || pusd === null) return null;
-  return usdce + pusd;
+  const usdce = await tokenBalance(USDC_E, address, apiKey);
+  if (usdce === null) return null;
+  const pusd = await tokenBalance(PUSD, address, apiKey);
+  return pusd === null ? null : usdce + pusd;
+}
+
+/** One account after the other: the free key allows three calls a second. */
+async function collateralBalances(
+  accounts: { address: string }[],
+  apiKey: string,
+): Promise<Array<bigint | null>> {
+  const out: Array<bigint | null> = [];
+  for (const a of accounts) out.push(await collateralBalance(a.address, apiKey));
+  return out;
 }
 
 async function forwardLookup(eoa: string, apiKey: string): Promise<Result> {
@@ -371,6 +384,8 @@ async function forwardLookup(eoa: string, apiKey: string): Promise<Result> {
     status: 200,
     body: {
       proxy: c.address,
+      /** Accounts this wallet has, or may have when a check failed. */
+      count: deployed.length + unchecked.length,
       proxyType: c.type,
       // CLOB SignatureType: POLY_PROXY=1, POLY_GNOSIS_SAFE=2, POLY_1271=3.
       signatureType: c.signatureType,
@@ -385,9 +400,7 @@ async function forwardLookup(eoa: string, apiKey: string): Promise<Result> {
   // deployed accounts, or to confirm the single account is actually funded when
   // a sibling candidate's deployment check failed (a funded account could hide
   // behind that failure). Combined collateral = USDC.e + pUSD.
-  const balances = await Promise.all(
-    deployed.map((c) => collateralBalance(c.address, apiKey)),
-  );
+  const balances = await collateralBalances(deployed, apiKey);
   // Any undeterminable balance → we can't reliably pick the funded account
   // (invariant #4). Don't guess; tell the client to retry.
   if (balances.some((b) => b === null)) return UNAVAILABLE;
@@ -411,10 +424,7 @@ async function forwardLookup(eoa: string, apiKey: string): Promise<Result> {
   // unchecked one could hold positions we can't see). Any unreadable balance is
   // likewise unrankable. Fail closed rather than guess.
   if (unchecked.length > 0) {
-    const uncheckedBalances = await Promise.all(
-      unchecked.map((c) => collateralBalance(c.address, apiKey)),
-    );
-    for (const ub of uncheckedBalances) {
+    for (const ub of await collateralBalances(unchecked, apiKey)) {
       if (ub === null || ub >= bal[chosenIdx]) return UNAVAILABLE;
     }
   }

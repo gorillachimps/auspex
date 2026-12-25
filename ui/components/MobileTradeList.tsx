@@ -8,6 +8,7 @@ import {
   fmtShares,
   fmtUSD,
 } from "@/lib/format";
+import { MarketLink } from "./MarketLink";
 
 // Minimal shape — both ActivityView and WalletTradesView pass slightly
 // different fields but the subset we render is the same.
@@ -18,7 +19,6 @@ type Trade = {
   outcomeIndex?: number;
   price: number;
   size: number;
-  sizeUsdc?: number;
   title?: string;
   slug?: string;
   transactionHash?: string;
@@ -27,14 +27,15 @@ type Trade = {
 
 type Props = {
   trades: Trade[];
+  /** Whether Auspex has a page for this token's market. */
+  listed: (tokenId: string) => boolean;
 };
 
 /**
  * Card-stack reflow for fill/trade history on narrow viewports. Used on
- * both /activity and the /wallets/[address] detail page — both feeds use
- * the same data-api `/trades?user=…` shape.
+ * both /activity and the /wallets/[address] detail page.
  */
-export function MobileTradeList({ trades }: Props) {
+export function MobileTradeList({ trades, listed }: Props) {
   return (
     <div className="flex flex-col gap-2 sm:hidden">
       {trades.map((t, i) => {
@@ -45,33 +46,28 @@ export function MobileTradeList({ trades }: Props) {
             : t.outcomeIndex === 1
               ? "No"
               : "—");
-        const isYes = /^yes$/i.test(outcome);
+        const isYes = /^(yes|up)$/i.test(outcome);
         const bullish =
           (t.side === "BUY" && isYes) || (t.side === "SELL" && !isYes);
         const sideTone = bullish
           ? "bg-emerald-500/15 text-emerald-200 ring-emerald-400/30"
           : "bg-rose-500/15 text-rose-200 ring-rose-400/30";
-        const usdc = t.sizeUsdc != null ? t.sizeUsdc : t.size * t.price;
+        const usdc = t.size * t.price;
         const key = `${t.transactionHash ?? i}-${t.asset}-${t.timestamp}`;
-        const titleNode = t.slug ? (
-          <a
-            href={`/markets/${t.slug}`}
-            className="line-clamp-2 text-[13px] font-medium text-foreground hover:text-accent hover:underline"
-          >
-            {t.title ?? "—"}
-          </a>
-        ) : (
-          <span className="line-clamp-2 text-[13px] font-medium text-foreground">
-            {t.title ?? "—"}
-          </span>
-        );
         return (
           <div
             key={key}
             className="rounded-md border border-border bg-surface/40 px-3 py-2.5"
           >
             <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0 flex-1">{titleNode}</div>
+              <div className="min-w-0 flex-1">
+                <MarketLink
+                  slug={t.slug}
+                  title={t.title}
+                  listed={listed(t.asset)}
+                  className="line-clamp-2 text-[13px] font-medium text-foreground"
+                />
+              </div>
               <span
                 className="text-[10px] tabular text-muted-2 shrink-0"
                 title={new Date(t.timestamp * 1000).toLocaleString()}

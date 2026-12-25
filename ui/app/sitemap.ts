@@ -33,12 +33,15 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   // families first; fill the rest by volume up to the cap.
   const isDD = (m: (typeof markets)[number]) =>
     m.family === "fdv_after_launch" ||
-    m.family === "public_sale" ||
-    (m.slug ?? "").includes("launch-a-token");
+    m.family === "token_launch" ||
+    m.family === "public_sale";
   const byVolume = (a: (typeof markets)[number], b: (typeof markets)[number]) =>
     (b.volume_total ?? 0) - (a.volume_total ?? 0);
   const guaranteed = markets.filter(isDD).sort(byVolume);
-  const rest = markets.filter((m) => !isDD(m)).sort(byVolume);
+  // Up/Down markets last minutes or hours: over before a crawler gets there.
+  const rest = markets
+    .filter((m) => !isDD(m) && m.family !== "up_down")
+    .sort(byVolume);
   const ranked = [...guaranteed, ...rest];
 
   const pages: MetadataRoute.Sitemap = [

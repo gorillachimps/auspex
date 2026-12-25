@@ -9,7 +9,7 @@ export const metadata: Metadata = {
 
 export default function SecurityPage() {
   return (
-    <LegalPage title="Security" updated="May 2026">
+    <LegalPage title="Security" updated="December 2026">
       <p>
         Auspex is a non-custodial client. Every trade you place is signed by
         your wallet and submitted to the Polymarket CLOB; we never hold your
@@ -19,68 +19,65 @@ export default function SecurityPage() {
       <h2>What this means in practice</h2>
       <ul>
         <li>
-          <strong>You sign every order.</strong> Buy YES / Buy NO / cancel —
-          each goes through your wallet&apos;s signature prompt (or, after
-          you derive a CLOB API key, through a credential your wallet
-          authorized once and stored locally).
+          <strong>You sign every order.</strong>{" "}
+          Each buy and sell goes through your wallet&apos;s signature prompt.
+          Reading your orders and cancelling them uses an API key that your
+          wallet authorizes once.
         </li>
         <li>
-          <strong>Your CLOB credentials live in memory.</strong> When you
-          first place a trade, Auspex derives Polymarket API credentials
-          from your wallet signature. Those credentials sit in browser
-          memory for the session. They aren&apos;t persisted to{" "}
-          <code>localStorage</code> and they aren&apos;t shipped to our
-          servers.
+          <strong>That API key stays in your browser tab.</strong>{" "}
+          Auspex gets
+          it from Polymarket with your wallet&apos;s signature and keeps it in{" "}
+          <code>sessionStorage</code>, which the browser clears when you close
+          the tab. It is never sent to our servers.
         </li>
         <li>
-          <strong>Funds stay on Polygon.</strong> Your USDC balance sits in
-          your Polymarket proxy wallet (a smart contract you own). Auspex
-          can read it via the public Polymarket API, but it can&apos;t move
-          it without your signature.
+          <strong>Your money stays in your Polymarket account</strong>, a
+          smart contract on Polygon that your wallet controls. Auspex can read
+          the balance but can&apos;t move it without your signature.
         </li>
       </ul>
 
-      <h2>Bridging USDC</h2>
+      <h2>Adding funds</h2>
       <p>
-        The Bridge dialog uses{" "}
+        Add funds shows deposit addresses that{" "}
         <a
-          href="https://across.to"
+          href="https://docs.polymarket.com/trading/bridge/deposit"
           target="_blank"
           rel="noopener noreferrer"
         >
-          Across Protocol
+          Polymarket&apos;s own deposit service
         </a>{" "}
-        to move USDC from any supported chain into Polygon USDC.e. Across
-        is an audited, permissionless bridge with relayer-based settlement.
-        You sign the source-chain transaction in your wallet; the funds
-        land in your Polymarket proxy on Polygon a few minutes later.
-        Auspex doesn&apos;t take a cut.
+        creates for your account. Whatever you send there arrives in that
+        account as pUSD, the token orders are paid with. The transfer goes from
+        your wallet to Polymarket; Auspex isn&apos;t part of it and takes
+        nothing.
       </p>
 
       <h2>What can still go wrong</h2>
       <p>This is crypto. There are real failure modes worth knowing about:</p>
       <ul>
         <li>
-          <strong>Smart-contract risk.</strong> Polymarket&apos;s CTF
-          contracts, the Polymarket proxy contract, the Across spoke pool,
-          and Polygon&apos;s USDC.e bridge are all third-party systems.
-          They have been audited; they are not invincible.
+          <strong>Smart-contract risk.</strong>{" "}
+          Polymarket&apos;s exchange, account and deposit contracts are other
+          people&apos;s code. Audits don&apos;t rule out bugs.
         </li>
         <li>
-          <strong>Phishing.</strong> The connect-wallet flow goes through
-          Privy. If you see a popup from a different provider, that&apos;s
-          a phishing site, not us.
+          <strong>Phishing.</strong>{" "}
+          The connect-wallet flow goes through Privy. If you see a popup from a
+          different provider, that&apos;s a phishing site, not us.
         </li>
         <li>
-          <strong>Market resolution.</strong> Markets resolve based on UMA
-          (Polymarket&apos;s oracle). Disputed resolutions are rare but do
-          happen. We don&apos;t control resolution and we don&apos;t
-          back-stop bad outcomes.
+          <strong>Market resolution.</strong>{" "}
+          Polymarket&apos;s oracles decide each market&apos;s outcome. Disputes
+          are rare but do happen. We don&apos;t control the outcome and
+          don&apos;t make up for bad ones.
         </li>
         <li>
-          <strong>Bugs in Auspex.</strong> We test, but we&apos;re a small
-          team. If you find an issue that puts user funds at risk, please
-          email us before disclosing it publicly (contact in the docs).
+          <strong>Bugs in Auspex.</strong>{" "}
+          We test, but we&apos;re a small team. If you find an issue that puts
+          user funds at risk, please email us before disclosing it publicly
+          (address below).
         </li>
       </ul>
 

@@ -10,12 +10,19 @@ type FamilyMeta = {
 export const SUBTYPE_CHIPS: FamilyMeta[] = [
   { family: "all", label: "All", short: "All", tone: "neutral" },
   { family: "binance_price", label: "Price", short: "Price", tone: "violet" },
+  { family: "up_down", label: "Up/Down", short: "Up/Down", tone: "zinc" },
   { family: "fdv_after_launch", label: "Launch", short: "Launch", tone: "sky" },
   { family: "holdings_event", label: "Holdings", short: "Holdings", tone: "amber" },
   { family: "public_sale", label: "Sale", short: "Sale", tone: "emerald" },
   { family: "subjective", label: "Subjective", short: "Subj.", tone: "rose" },
-  { family: "unmatched", label: "Unmatched", short: "Other", tone: "zinc" },
+  { family: "unmatched", label: "Other", short: "Other", tone: "zinc" },
 ];
+
+/** The filter chip a market belongs to. Launch-value and launch-date markets
+ *  share one. */
+export function chipFamily(f: Family): Family {
+  return f === "token_launch" ? "fdv_after_launch" : f;
+}
 
 const META_BY_FAMILY: Record<Family, FamilyMeta> = SUBTYPE_CHIPS.reduce(
   (acc, c) => {
@@ -26,7 +33,7 @@ const META_BY_FAMILY: Record<Family, FamilyMeta> = SUBTYPE_CHIPS.reduce(
 );
 
 export function familyMeta(f: Family): FamilyMeta {
-  return META_BY_FAMILY[f] ?? META_BY_FAMILY.unmatched;
+  return META_BY_FAMILY[chipFamily(f)] ?? META_BY_FAMILY.unmatched;
 }
 
 export const FAMILY_TONE_CLASSES: Record<string, string> = {

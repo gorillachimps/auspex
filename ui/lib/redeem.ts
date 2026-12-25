@@ -1,167 +1,187 @@
+// Claims the money of settled positions without gas, through the relayer. The
+// payout arrives in the same Polymarket account, as pUSD.
+// https://docs.polymarket.com/trading/positions/manage (Redeem Resolved Positions)
+
 import {
-  RelayClient,
-  RelayerTxType,
-} from "@polymarket/builder-relayer-client";
-import { encodeFunctionData, parseAbi, type WalletClient } from "viem";
-import { polygon } from "viem/chains";
-import type { ProxyType } from "./polymarketDerive";
-import type { Position } from "./useUserPositions";
+  encodeFunctionData,
+  parseAbi,
+  toHex,
+  zeroHash,
+  type Address,
+  type Hex,
+  type WalletClient,
+} from "viem";
+import {
+  CONDITIONAL_TOKENS,
+  CTF_ADAPTER,
+  NEG_RISK_CTF_ADAPTER,
+  POSITION_MANAGER,
+  PUSD,
+  ROUTER,
+} from "./contracts";
+import { stageOf, type Position } from "./dataApi";
+import { polygonReadClient } from "./polygonClient";
+import { relayCalls, type Call } from "./relay";
 
-/**
- * Gasless redemption of resolved Polymarket positions through the builder
- * relayer. The winnings land in the user's funder wallet (Safe / proxy /
- * deposit wallet) — the same balance they trade from.
- *
- * Contract addresses mirror @polymarket/clob-client-v2's Polygon config
- * (asserted equal in redeem.test.ts so drift fails CI):
- * - ConditionalTokens (CTF): where binary-market outcome tokens live.
- * - NegRiskAdapter: multi-outcome ("negative risk") markets redeem through
- *   the adapter, which converts wrapped collateral back to the payout token.
- */
-export const CONDITIONAL_TOKENS = "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045";
-export const NEG_RISK_ADAPTER = "0xd91E80cF2E7be2e162c6513ceD06f1dD0dA35296";
-
-/**
- * CTF.redeemPositions pays out for the collateral the market was split from.
- * Polymarket has two eras: pUSD (CLOB v2, 2026-04-28+) and USDC.e (before).
- * data-api position rows don't say which era a condition is from, and calling
- * with the wrong collateral is a harmless no-op (different positionId → zero
- * balance → zero transfer). So binary redemptions submit one call per
- * collateral in the same relayed batch — one pays, the other no-ops, the
- * relayer covers gas either way.
- */
-export const COLLATERALS = [
-  "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB", // pUSD (v2)
-  "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174", // USDC.e (legacy)
-] as const;
-
-const ZERO_BYTES32 =
-  "0x0000000000000000000000000000000000000000000000000000000000000000";
-
-const CTF_ABI = parseAbi([
+const ADAPTER_ABI = parseAbi([
   "function redeemPositions(address collateralToken, bytes32 parentCollectionId, bytes32 conditionId, uint256[] indexSets)",
 ]);
-const NEG_RISK_ABI = parseAbi([
-  "function redeemPositions(bytes32 _conditionId, uint256[] _amounts)",
+const ROUTER_ABI = parseAbi([
+  "function redeem(bytes31 conditionId, uint256 outcomeIndex, uint256 amount)",
+]);
+const SHARES_ABI = parseAbi([
+  "function balanceOf(address account, uint256 id) view returns (uint256)",
+  "function isApprovedForAll(address account, address operator) view returns (bool)",
+  "function setApprovalForAll(address operator, bool approved)",
 ]);
 
-export type RedeemTxn = { to: string; data: string; value: string };
-
-/**
- * Build the on-chain calls that claim every redeemable position in the list.
- * Groups by conditionId: binary conditions redeem the full balance of both
- * outcome slots via the CTF (once per collateral era, see COLLATERALS);
- * neg-risk conditions redeem exact amounts via the adapter.
- */
-export function buildRedeemTxns(positions: Position[]): RedeemTxn[] {
-  const byCondition = new Map<string, Position[]>();
-  for (const p of positions) {
-    if (!p.redeemable || !p.conditionId) continue;
-    const group = byCondition.get(p.conditionId) ?? [];
-    group.push(p);
-    byCondition.set(p.conditionId, group);
-  }
-
-  const txns: RedeemTxn[] = [];
-  for (const [conditionId, group] of byCondition) {
-    const negRisk = group.some((p) => p.negativeRisk);
-    if (negRisk) {
-      // amounts indexed by outcome: [YES, NO], 6-decimal integer units.
-      // floor() so float dust can never exceed the on-chain balance — an
-      // over-ask reverts the whole batch, undershooting strands ≤$0.000001.
-      const amounts: [bigint, bigint] = [0n, 0n];
-      for (const p of group) {
-        const idx = p.outcomeIndex === 0 ? 0 : 1;
-        amounts[idx] += BigInt(Math.floor(p.size * 1e6));
-      }
-      if (amounts[0] === 0n && amounts[1] === 0n) continue;
-      txns.push({
-        to: NEG_RISK_ADAPTER,
-        data: encodeFunctionData({
-          abi: NEG_RISK_ABI,
-          functionName: "redeemPositions",
-          args: [conditionId as `0x${string}`, [amounts[0], amounts[1]]],
-        }),
-        value: "0",
-      });
-    } else {
-      // indexSets [1, 2] = both outcome slots; CTF redeems whatever balance
-      // the caller holds in each, so one call covers YES and NO together.
-      for (const collateral of COLLATERALS) {
-        txns.push({
-          to: CONDITIONAL_TOKENS,
-          data: encodeFunctionData({
-            abi: CTF_ABI,
-            functionName: "redeemPositions",
-            args: [
-              collateral,
-              ZERO_BYTES32,
-              conditionId as `0x${string}`,
-              [1n, 2n],
-            ],
-          }),
-          value: "0",
-        });
-      }
-    }
-  }
-  return txns;
+/** What settled positions still pay together, in dollars. */
+export function claimableUsd(positions: Position[]): number {
+  return positions.reduce(
+    (sum, p) => sum + (stageOf(p) === "won" ? p.currentValue : 0),
+    0,
+  );
 }
 
-export type RedeemResult = {
-  transactionHash: string;
-  state: string;
-};
+/** Condition and outcome of a v2 position, both contained in its ID. Null for
+ *  combos, which this site doesn't pay out. */
+function readPositionId(asset: string): {
+  conditionId: Hex;
+  outcome: bigint;
+} | null {
+  const id = BigInt(asset);
+  const kind = id >> 248n; // 1 = yes/no market, 2 = one of several outcomes
+  const outcome = id & 255n;
+  if ((kind !== 1n && kind !== 2n) || outcome > 1n) return null;
+  return { conditionId: toHex(id >> 8n, { size: 31 }), outcome };
+}
+
+/** True when this site knows how to pay the position out. */
+export function canClaim(p: Position): boolean {
+  if (stageOf(p) !== "won") return false;
+  if (!/^\d+$/.test(p.asset)) return false;
+  return p.version === "v1"
+    ? /^0x[0-9a-f]{64}$/i.test(p.conditionId)
+    : readPositionId(p.asset) != null;
+}
 
 /**
- * Submit the redemption batch through the relayer, signed by the connected
- * wallet, executed as the funder. Resolves when the relayer reports the
- * transaction mined/confirmed; throws on failure or timeout.
- *
- * The RelayClient is pointed at our /api/relay proxy, which attaches the
- * builder credentials server-side — no builderConfig in the browser.
+ * The calls that pay out every claimable position in the list. An older market
+ * needs one call, which pays all shares the account holds in it. A v2 market
+ * needs one per outcome, with the exact number of shares.
  */
-export async function redeemGasless({
+export function buildClaimCalls(
+  positions: Position[],
+  /** Shares per token ID, in millionths, as the chain reports them. Positions
+   *  without any have been paid out already and are left out. */
+  held: Map<string, bigint>,
+): Call[] {
+  const calls: Call[] = [];
+  const conditions = new Set<string>();
+  for (const p of positions) {
+    const amount = held.get(p.asset) ?? 0n;
+    if (!canClaim(p) || amount === 0n) continue;
+    if (p.version === "v2") {
+      const position = readPositionId(p.asset);
+      if (!position) continue;
+      calls.push({
+        to: ROUTER,
+        data: encodeFunctionData({
+          abi: ROUTER_ABI,
+          functionName: "redeem",
+          args: [position.conditionId, position.outcome, amount],
+        }),
+      });
+      continue;
+    }
+    const condition = p.conditionId.toLowerCase();
+    if (conditions.has(condition)) continue;
+    conditions.add(condition);
+    calls.push({
+      to: p.negativeRisk ? NEG_RISK_CTF_ADAPTER : CTF_ADAPTER,
+      data: encodeFunctionData({
+        abi: ADAPTER_ABI,
+        functionName: "redeemPositions",
+        // 1 and 2 stand for the first and the second outcome.
+        args: [PUSD, zeroHash, p.conditionId as Hex, [1n, 2n]],
+      }),
+    });
+  }
+  return calls;
+}
+
+/** The contract that holds the shares a payout contract takes. */
+function sharesHeldBy(target: Address): Address {
+  return target === ROUTER ? POSITION_MANAGER : CONDITIONAL_TOKENS;
+}
+
+export function approveSharesCall(shares: Address, operator: Address): Call {
+  return {
+    to: shares,
+    data: encodeFunctionData({
+      abi: SHARES_ABI,
+      functionName: "setApprovalForAll",
+      args: [operator, true],
+    }),
+  };
+}
+
+/**
+ * Claims the given positions in one transaction. Payout contracts the account
+ * hasn't approved yet are approved in the same one. Resolves with the hash of
+ * the transaction and the positions it paid out. The hash is null when all of
+ * them had been paid out before.
+ */
+export async function claimPositions({
   walletClient,
-  funder,
-  proxyType,
+  owner,
+  account,
   positions,
 }: {
   walletClient: WalletClient;
-  funder: string;
-  proxyType: ProxyType;
+  owner: Address;
+  account: Address;
   positions: Position[];
-}): Promise<RedeemResult> {
-  const txns = buildRedeemTxns(positions);
-  if (txns.length === 0) {
-    throw new Error("nothing to redeem");
-  }
-
-  const client = new RelayClient(
-    "/api/relay",
-    polygon.id,
-    walletClient,
-    undefined,
-    proxyType === "proxy" ? RelayerTxType.PROXY : RelayerTxType.SAFE,
-    { chain: polygon },
+}): Promise<{ hash: string | null; paid: Position[] }> {
+  const claimable = positions.filter(canClaim);
+  // The Data API still lists a position for a while after it was paid out, and
+  // it rounds share counts to four decimals. The chain has the exact numbers.
+  const balances = await Promise.all(
+    claimable.map((p) =>
+      polygonReadClient.readContract({
+        address: p.version === "v2" ? POSITION_MANAGER : CONDITIONAL_TOKENS,
+        abi: SHARES_ABI,
+        functionName: "balanceOf",
+        args: [account, BigInt(p.asset)],
+      }),
+    ),
   );
+  const claims = buildClaimCalls(
+    claimable,
+    new Map(claimable.map((p, i) => [p.asset, balances[i]])),
+  );
+  if (claims.length === 0) return { hash: null, paid: [] };
 
-  const resp =
-    proxyType === "deposit"
-      ? await client.executeDepositWalletBatch(
-          txns.map((t) => ({ target: t.to, value: t.value, data: t.data })),
-          funder,
-          // Signature valid for an hour — plenty for one relayed batch.
-          String(Math.floor(Date.now() / 1000) + 3600),
-        )
-      : await client.execute(txns, "auspex-redeem");
+  const targets = [...new Set(claims.map((c) => c.to))];
+  const approved = await Promise.all(
+    targets.map((target) =>
+      polygonReadClient.readContract({
+        address: sharesHeldBy(target),
+        abi: SHARES_ABI,
+        functionName: "isApprovedForAll",
+        args: [account, target],
+      }),
+    ),
+  );
+  const approvals = targets
+    .filter((_, i) => !approved[i])
+    .map((target) => approveSharesCall(sharesHeldBy(target), target));
 
-  const finalTx = await resp.wait();
-  if (!finalTx) {
-    throw new Error("relayer reported failure (or timed out) — try again, or claim on Polymarket");
-  }
-  return {
-    transactionHash: finalTx.transactionHash,
-    state: finalTx.state,
-  };
+  const hash = await relayCalls({
+    walletClient,
+    owner,
+    account,
+    calls: [...approvals, ...claims],
+  });
+  return { hash, paid: claimable.filter((_, i) => balances[i] > 0n) };
 }

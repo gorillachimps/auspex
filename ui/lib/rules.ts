@@ -1,61 +1,67 @@
+import {
+  fmtCoinPrice,
+  fmtDay,
+  fmtDeadlineDate,
+  fmtEtMoment,
+  fmtUSD,
+} from "./format";
 import type { TableRow } from "./types";
 
-const dateFmt = new Intl.DateTimeFormat("en-US", {
-  month: "short",
-  day: "numeric",
-  year: "numeric",
-});
-
-function fmtDate(iso: string | null) {
-  if (!iso) return "no deadline";
-  const t = Date.parse(iso);
-  if (!isFinite(t)) return iso;
-  return dateFmt.format(new Date(t));
-}
-
-function fmtThreshold(value: number | null, currency: string | null) {
-  if (value == null) return "—";
-  const cur = currency ?? "USD";
-  if (cur === "USD") {
-    return new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency: "USD",
-      maximumFractionDigits: value < 1 ? 4 : 0,
-    }).format(value);
-  }
-  return `${value.toLocaleString()} ${cur}`;
-}
-
-/** One-liner human summary of the resolution rule. Best-effort per family. */
+/** What decides a market, in a sentence or two. Follows Polymarket's own rules;
+ *  markets whose rules the pipeline doesn't read get a pointer to them. */
 export function summarizeRules(r: TableRow): string {
-  const deadline = fmtDate(r.endDate);
+  const by = fmtDeadlineDate(r.endDate);
+  const byDeadline = by ? ` by ${by}` : "";
   switch (r.family) {
-    case "binance_price": {
-      const pair = r.pair ?? r.symbol ?? "the pair";
-      const op = r.thresholdOp ?? ">=";
-      const target = fmtThreshold(r.thresholdValue, r.currency);
-      return `Resolves YES if Binance ${pair} prints ${op} ${target} at any point before ${deadline}.`;
-    }
+    case "binance_price":
+      if (!r.observation) break;
+      return priceRule(r, byDeadline);
+    case "up_down":
+      return "Resolves Up if the 60-second average price from Chainlink at the end of the window is at or above the one at the start, otherwise Down.";
     case "fdv_after_launch": {
-      const asset = r.asset ?? r.symbol ?? "the token";
-      const target = fmtThreshold(r.thresholdValue, r.currency);
-      return `Resolves YES if ${asset} reaches ${target} fully-diluted valuation after launch and before ${deadline}.`;
+      if (r.thresholdValue == null) break;
+      const token = r.project ? `${r.project}'s token` : "the token";
+      const last = r.launchBy ? fmtDay(r.launchBy) : by;
+      return (
+        `Resolves YES if the fully diluted value of ${token} is ` +
+        `${r.thresholdOp === "<=" ? "below" : "above"} ${fmtUSD(r.thresholdValue)} ` +
+        "at 4:00 PM ET on the day after launch. No other moment counts." +
+        (last ? ` Resolves NO if there is no launch by ${last}.` : "")
+      );
     }
-    case "public_sale": {
-      const asset = r.asset ?? r.symbol ?? "the token";
-      const target = fmtThreshold(r.thresholdValue, r.currency);
-      return `Resolves YES if a public sale of ${asset} clears ${target} on or before ${deadline}.`;
-    }
-    case "holdings_event": {
-      const entity = r.entity ?? "the entity";
-      const action = r.action ?? "performs the action";
-      const asset = r.asset ?? "the asset";
-      return `Resolves YES if on-chain evidence confirms ${entity} ${action} ${asset} on or before ${deadline}.`;
-    }
+    case "token_launch":
+      if (r.action === "launch" && r.project) {
+        return `Resolves YES if ${r.project} launches a token that anyone can trade${byDeadline}. An announcement alone doesn't count.`;
+      }
+      if (r.action === "airdrop" && r.project) {
+        return `Resolves YES if ${r.project} performs an airdrop of its token${byDeadline}.`;
+      }
+      break;
+    case "public_sale":
+      if (r.thresholdValue == null) break;
+      return `Resolves YES if the public sale${r.project ? ` of ${r.project}` : ""} reaches ${fmtUSD(r.thresholdValue)}${byDeadline}.`;
+    case "holdings_event":
+      if (r.entity && r.action && r.asset) {
+        return `Resolves YES if ${r.entity} is seen to ${r.action} any ${r.asset} on-chain${byDeadline}.`;
+      }
+      break;
     case "subjective":
-      return `Subjective: Polymarket's UMA-arbitrated panel resolves this market on or before ${deadline}. No machine-readable trigger.`;
-    case "unmatched":
-    default:
-      return `Resolution rule not yet structured. Deadline ${deadline}.`;
+      return `Decided on what credible news reports say${by ? `, with a deadline of ${by}` : ""}. There is no price or on-chain number to follow.`;
   }
+  return `The exact rules are on Polymarket${by ? `. Deadline: ${by}` : ""}.`;
+}
+
+function priceRule(r: TableRow, byDeadline: string): string {
+  const pair = r.pair ?? r.symbol ?? "the pair";
+  const market = `Binance ${r.source === "binance_futures" ? "futures " : ""}${pair}`;
+  const level = fmtCoinPrice(r.thresholdValue);
+  if (r.observation === "close") {
+    const range =
+      r.thresholdOp === "between"
+        ? `is at least ${level} and below ${fmtCoinPrice(r.thresholdUpper)}`
+        : `is ${r.thresholdOp === "<=" ? "below" : "above"} ${level}`;
+    const at = fmtEtMoment(r.endDate) ?? "the end of the market";
+    return `Resolves YES if ${market} ${range} at ${at}. The price before that moment doesn't count.`;
+  }
+  return `Resolves YES as soon as ${market} trades at ${level} or ${r.thresholdOp === "<=" ? "lower" : "higher"}${byDeadline}.`;
 }

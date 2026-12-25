@@ -14,9 +14,8 @@ type ActiveTab =
   | "api"
   | "docs";
 
-// `hideOn: "small"` drops low-priority tabs below md so the single-row layout
-// never crowds the Connect button. Below sm the nav wraps to its own full-width
-// scrollable row (see TopNav), so every primary tab stays reachable on phones.
+// `hideOn: "small"` leaves the least used tabs out on phones. They are linked in
+// the footer.
 const TABS: Array<{
   id: ActiveTab;
   label: string;
@@ -37,10 +36,10 @@ type Props = { active?: ActiveTab };
 export function TopNav({ active = "screener" }: Props) {
   return (
     <header className="sticky top-0 z-30 border-b border-border bg-background/85 backdrop-blur">
-      {/* Below sm the nav wraps to its own full-width row (order-last) so the
-          logo + controls row fits a 390px viewport without horizontal overflow. */}
-      <div className="mx-auto flex min-h-12 max-w-[1480px] flex-wrap items-center gap-x-3 px-3 sm:h-12 sm:flex-nowrap sm:gap-6 sm:px-4">
-        <a href="/" className="flex shrink-0 items-center gap-2 py-2 text-sm font-semibold tracking-tight sm:py-0">
+      {/* The logo, seven tabs and the controls need about 980 px side by side,
+          so below lg the tabs get their own scrollable row (order-last). */}
+      <div className="mx-auto flex min-h-12 max-w-[1480px] flex-wrap items-center gap-x-2 px-3 sm:gap-x-3 sm:px-4 lg:h-12 lg:flex-nowrap lg:gap-6">
+        <a href="/" className="flex shrink-0 items-center gap-2 py-2 text-sm font-semibold tracking-tight lg:py-0">
           <img
             src="/logo.png"
             alt=""
@@ -54,7 +53,7 @@ export function TopNav({ active = "screener" }: Props) {
             beta
           </span>
         </a>
-        <nav className="order-last -mx-3 flex w-[calc(100%+1.5rem)] items-center gap-0.5 overflow-x-auto whitespace-nowrap border-t border-border/60 px-3 py-1.5 text-[13px] sm:order-none sm:mx-0 sm:w-auto sm:overflow-visible sm:border-t-0 sm:p-0 sm:gap-1">
+        <nav className="order-last -mx-3 flex w-[calc(100%+1.5rem)] items-center gap-0.5 overflow-x-auto whitespace-nowrap border-t border-border/60 px-3 py-1.5 text-[13px] sm:-mx-4 sm:w-[calc(100%+2rem)] sm:gap-1 sm:px-4 lg:order-none lg:mx-0 lg:w-auto lg:overflow-visible lg:border-t-0 lg:p-0">
           {TABS.map((t) => {
             const isActive = active === t.id;
             const hideClass =
@@ -76,14 +75,14 @@ export function TopNav({ active = "screener" }: Props) {
             );
           })}
         </nav>
-        <div className="ml-auto flex shrink-0 items-center gap-1.5 text-xs sm:gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-1 text-xs sm:gap-2">
           <HowItWorks />
           <ShortcutsHelpButton />
           <NotificationsInbox />
           <NotificationsToggle />
-          <span className="hidden items-center gap-1.5 rounded-full bg-emerald-500/10 px-2 py-1 font-medium text-emerald-300 ring-1 ring-emerald-400/30 lg:inline-flex">
+          <span className="hidden items-center gap-1.5 rounded-full bg-emerald-500/10 px-2 py-1 font-medium text-emerald-300 ring-1 ring-emerald-400/30 xl:inline-flex">
             <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            0% fees, ever
+            0% Auspex fee
           </span>
           <ConnectButton />
         </div>

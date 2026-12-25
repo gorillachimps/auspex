@@ -8,17 +8,29 @@ export const PRIVY_APP_ID = process.env.NEXT_PUBLIC_PRIVY_APP_ID ?? "";
 export const SITE_URL = (
   process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000"
 ).replace(/^https?:\/\/auspex\.to/, "https://www.auspex.to");
-export const POLYGON_RPC_URL =
-  process.env.NEXT_PUBLIC_POLYGON_RPC_URL ?? "https://polygon-rpc.com";
+// Public Polygon addresses the browser may call without a key. Both answered a
+// request from https://www.auspex.to on 2026-12-25 (preflight, eth_call and
+// eth_getCode).
+const PUBLIC_POLYGON_RPC_URLS = [
+  "https://tenderly.rpc.polygon.community",
+  "https://polygon.gateway.tenderly.co",
+];
 
-// Across credentials. Both optional — the SDK works without them; setting
-// them credits Auspex for routed volume on across.to's integrator dashboard
-// and authenticates against rate-limited endpoints. The API key is a Bearer
-// token used client-side by the SDK, so it must be NEXT_PUBLIC_*. Issued by
-// Across's integrator team after registering at docs.across.to/tools/integrator-id.
-export const ACROSS_INTEGRATOR_ID =
-  process.env.NEXT_PUBLIC_ACROSS_INTEGRATOR_ID ?? "";
-export const ACROSS_API_KEY = process.env.NEXT_PUBLIC_ACROSS_API_KEY ?? "";
+/**
+ * Polygon addresses to try, in order. A configured address goes first, except
+ * polygon-rpc.com: Polygon switched it off on 2026-07-31 and it now answers 401
+ * to every call, but the variable in Vercel still holds it.
+ */
+export function polygonRpcUrls(configured: string | undefined): string[] {
+  const own = configured?.trim();
+  const usable =
+    own && !/^https?:\/\/(www\.)?polygon-rpc\.com(\/|$)/i.test(own) ? [own] : [];
+  return [...new Set([...usable, ...PUBLIC_POLYGON_RPC_URLS])];
+}
+
+export const POLYGON_RPC_URLS = polygonRpcUrls(
+  process.env.NEXT_PUBLIC_POLYGON_RPC_URL,
+);
 
 // Optional: drop a Plausible script tag in <head> when this is set. Default
 // host is plausible.io's; override for self-hosted instances. No-op otherwise.

@@ -1,61 +1,69 @@
-import { cn } from "@/lib/cn";
 import { Check } from "lucide-react";
+import {
+  distanceLabel,
+  distanceText,
+  lineText,
+  priceSide,
+} from "@/lib/priceRule";
+import type { TableRow } from "@/lib/types";
 
-type Props = {
-  /** Signed fractional distance from current value to threshold. e.g. 0.466 = 46.6% away. */
-  distance: number | null;
-  alreadyTriggered?: boolean;
-  /** When `true`, render a muted placeholder for non-live markets. */
-  deferred?: boolean;
-};
-
-export function DeltaBar({ distance, alreadyTriggered, deferred }: Props) {
-  if (deferred || distance == null || !isFinite(distance)) {
+/**
+ * How far the live price is from what the market needs for YES. A bar with an
+ * arrow while the price still has to move. A tick only when the market is
+ * decided; a market that settles on a closing price just says which side of the
+ * line the price is on.
+ */
+export function DeltaBar({ row }: { row: TableRow }) {
+  const side = priceSide(row);
+  if (side === null) {
     return (
       <div className="flex h-5 items-center text-[11px] text-muted-2">—</div>
     );
   }
+  const label = distanceLabel(row);
+  const title = `${distanceText(row)} (${lineText(row)})`;
 
-  if (alreadyTriggered) {
+  if (side === "decided") {
     return (
-      <div className="flex h-5 items-center gap-1.5 rounded-md bg-emerald-500/15 px-2 ring-1 ring-emerald-400/30">
+      <div
+        title={title}
+        className="flex h-5 items-center gap-1.5 rounded-md bg-emerald-500/15 px-2 ring-1 ring-emerald-400/30"
+      >
         <Check className="h-3 w-3 text-emerald-300" strokeWidth={3} />
-        <span className="text-[11px] font-semibold text-emerald-200">triggered</span>
+        <span className="text-[11px] font-semibold text-emerald-200">
+          {label}
+        </span>
       </div>
     );
   }
 
-  const pct = distance * 100;
-  const abs = Math.min(Math.abs(pct), 100);
-  const isPositive = pct >= 0;
-  // green = how close we are; red = remaining gap.
-  const closeness = 100 - abs;
-  const sign = isPositive ? "+" : "−";
-  const label = `${sign}${Math.abs(pct).toFixed(pct > 100 ? 0 : 1)}%`;
-
-  return (
-    <div className="relative h-5 w-full overflow-hidden rounded-md bg-zinc-800/60 ring-1 ring-border">
+  if (side === "yes") {
+    return (
       <div
-        className={cn(
-          "absolute inset-y-0 left-0",
-          isPositive ? "bg-emerald-500/35" : "bg-rose-500/30",
-        )}
-        style={{ width: `${closeness}%` }}
+        title={title}
+        className="flex h-5 items-center justify-center whitespace-nowrap rounded-md px-2 text-[11px] font-medium text-emerald-200/90 ring-1 ring-emerald-400/25"
+      >
+        <span className="tabular">{label}</span>
+      </div>
+    );
+  }
+
+  const gap = Math.min(row.distancePct! * 100, 100);
+  return (
+    <div
+      title={title}
+      className="relative h-5 w-full overflow-hidden rounded-md bg-zinc-800/60 ring-1 ring-border"
+    >
+      <div
+        className="absolute inset-y-0 left-0 bg-emerald-500/35"
+        style={{ width: `${100 - gap}%` }}
       />
       <div
-        className={cn(
-          "absolute inset-y-0 right-0",
-          isPositive ? "bg-rose-500/30" : "bg-emerald-500/30",
-        )}
-        style={{ width: `${abs}%` }}
+        className="absolute inset-y-0 right-0 bg-rose-500/30"
+        style={{ width: `${gap}%` }}
       />
       <div className="absolute inset-0 flex items-center justify-center">
-        <span
-          className={cn(
-            "tabular text-[11px] font-semibold",
-            isPositive ? "text-emerald-100" : "text-rose-100",
-          )}
-        >
+        <span className="tabular text-[11px] font-semibold text-foreground">
           {label}
         </span>
       </div>

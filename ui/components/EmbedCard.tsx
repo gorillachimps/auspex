@@ -5,7 +5,7 @@ import { useLiveMid } from "@/lib/useLiveMarket";
 import { fmtImpliedPct, fmtUSDCompact } from "@/lib/format";
 import { useFlashOnChange, flashClass } from "@/lib/useFlashOnChange";
 import { cn } from "@/lib/cn";
-import type { TableRow } from "@/lib/types";
+import { outcomeName, type TableRow } from "@/lib/types";
 
 type Props = {
   market: TableRow;
@@ -65,7 +65,7 @@ export function EmbedCard({ market }: Props) {
         {market.question}
       </h2>
 
-      {/* Live odds — YES on the left, NO on the right */}
+      {/* Live odds, one box per outcome */}
       <div className="mt-auto grid grid-cols-2 gap-2 pt-2">
         <div
           className={cn(
@@ -74,7 +74,7 @@ export function EmbedCard({ market }: Props) {
           )}
         >
           <div className="text-[9px] font-semibold uppercase tracking-wider text-emerald-300">
-            YES
+            {outcomeName(market, "yes")}
           </div>
           <div className="tabular text-[18px] font-bold leading-none text-emerald-100">
             {yesPrice != null ? fmtImpliedPct(yesPrice) : "—"}
@@ -82,7 +82,7 @@ export function EmbedCard({ market }: Props) {
         </div>
         <div className="rounded-md border border-rose-400/40 bg-rose-500/10 px-2 py-1.5">
           <div className="text-[9px] font-semibold uppercase tracking-wider text-rose-300">
-            NO
+            {outcomeName(market, "no")}
           </div>
           <div className="tabular text-[18px] font-bold leading-none text-rose-100">
             {noPrice != null ? fmtImpliedPct(noPrice) : "—"}
@@ -90,11 +90,11 @@ export function EmbedCard({ market }: Props) {
         </div>
       </div>
 
-      {/* Micro-footer: volume + 0% fee badge */}
+      {/* Micro-footer: volume and fee */}
       <div className="mt-2 flex items-center justify-between text-[9px] text-muted-2">
         <span>{fmtUSDCompact(market.volume24h)} · 24h volume</span>
         <span className="rounded-full bg-emerald-500/10 px-1.5 text-emerald-300 ring-1 ring-emerald-400/30">
-          0% added fees
+          0% Auspex fee
         </span>
       </div>
     </a>

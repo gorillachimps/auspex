@@ -9,8 +9,9 @@ import { FollowButton } from "@/components/FollowButton";
 import { WalletPositionsView } from "@/components/WalletPositionsView";
 import { WalletTradesView } from "@/components/WalletTradesView";
 import { WalletPnLChart } from "@/components/WalletPnLChart";
+import { countText, stageOf } from "@/lib/dataApi";
 import { useUserPositions } from "@/lib/useUserPositions";
-import { useWalletTrades } from "@/lib/useWalletTrades";
+import { TRADES_LIMIT, useWalletTrades } from "@/lib/useWalletTrades";
 import { computeWalletPnl, deriveTraderTags, type TraderTag } from "@/lib/walletPnl";
 import { shortAddress } from "@/lib/resolveWallet";
 import { cn } from "@/lib/cn";
@@ -40,9 +41,13 @@ export default function WalletDetailPage({ params }: Props) {
     return computeWalletPnl(tradesState.trades, positionsState.positions);
   }, [tradesState.trades, positionsState.positions]);
 
+  const complete = (tradesState.trades?.length ?? 0) < TRADES_LIMIT;
   const tags = useMemo(
-    () => (pnl && tradesState.trades ? deriveTraderTags(pnl, tradesState.trades) : []),
-    [pnl, tradesState.trades],
+    () =>
+      pnl && tradesState.trades
+        ? deriveTraderTags(pnl, tradesState.trades, complete)
+        : [],
+    [pnl, tradesState.trades, complete],
   );
 
   const [copied, setCopied] = useState(false);
@@ -63,6 +68,19 @@ export default function WalletDetailPage({ params }: Props) {
 
   const loading =
     tradesState.trades == null || positionsState.positions == null;
+  const failed =
+    (tradesState.trades == null && tradesState.error != null) ||
+    (positionsState.positions == null && positionsState.error != null);
+  /** A tile's value: "…" until there is one, "—" when loading failed. */
+  const shown = (value: string) => (!loading ? value : failed ? "—" : "…");
+  /** Many wallets hold everything until it settles. Without a sale there is no
+   *  realized amount, which isn't the same as $0.00. */
+  const sales = pnl?.closedCount ?? 0;
+  const realized = (n: number | undefined) =>
+    shown(sales > 0 ? fmtSignedUSD(n ?? 0) : "—");
+  const allTrades = complete
+    ? "all its trades"
+    : `its latest ${TRADES_LIMIT.toLocaleString("en-US")} trades`;
 
   return (
     <>
@@ -139,21 +157,21 @@ export default function WalletDetailPage({ params }: Props) {
           <section className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
             <Stat
               label="30d realized"
-              value={loading ? "…" : fmtSignedUSD(pnl?.realized30d ?? 0)}
+              value={realized(pnl?.realized30d)}
               tone={signTone(pnl?.realized30d ?? 0)}
-              hint="FIFO matched within 30 days"
+              hint="From sales in the last 30 days"
             />
             <Stat
               label="Unrealized"
-              value={loading ? "…" : fmtSignedUSD(pnl?.unrealized ?? 0)}
+              value={shown(fmtSignedUSD(pnl?.unrealized ?? 0))}
               tone={signTone(pnl?.unrealized ?? 0)}
-              hint="Mark-to-market on open"
+              hint="All shares still held, settled ones included"
             />
             <Stat
-              label="Realized (traded)"
-              value={loading ? "…" : fmtSignedUSD(pnl?.realizedTotal ?? 0)}
+              label="Realized"
+              value={realized(pnl?.realizedTotal)}
               tone={signTone(pnl?.realizedTotal ?? 0)}
-              hint={`${pnl?.closedCount ?? 0} closed trades · recent window, excl. redemptions`}
+              hint={loading ? undefined : `${sales} sales in ${allTrades}`}
             />
             <Stat
               label="Win rate"
@@ -164,8 +182,8 @@ export default function WalletDetailPage({ params }: Props) {
               }
               hint={
                 pnl && pnl.closedCount > 0
-                  ? `${pnl.wonCount} of ${pnl.closedCount}`
-                  : "needs closing trades"
+                  ? `${pnl.wonCount} of ${pnl.closedCount} sales made money`
+                  : "Needs sales"
               }
             />
           </section>
@@ -175,7 +193,7 @@ export default function WalletDetailPage({ params }: Props) {
             <div className="mb-3 flex items-baseline justify-between gap-3">
               <h2 className="flex items-baseline gap-3 text-[10px] font-semibold uppercase tracking-wider text-muted-2">
                 Cumulative realized P&L
-                {pnl ? (
+                {pnl && sales > 0 ? (
                   <span
                     className={cn(
                       "tabular-nums normal-case font-normal text-[13px] tracking-normal",
@@ -190,20 +208,32 @@ export default function WalletDetailPage({ params }: Props) {
                   </span>
                 ) : null}
               </h2>
-              {loading ? (
+              {loading && !failed ? (
                 <Loader2
                   className="h-3 w-3 animate-spin text-muted-2"
                   aria-hidden="true"
                 />
               ) : null}
             </div>
-            <WalletPnLChart curve={pnl?.curve ?? []} />
+            <WalletPnLChart
+              curve={pnl?.curve ?? []}
+              emptyText={
+                failed
+                  ? "Couldn't load this wallet's trades. The next try is in a minute."
+                  : loading
+                    ? "Loading…"
+                    : `No sales in ${allTrades}, so there is no realized profit or loss. Shares it held until the market settled aren't counted here.`
+              }
+            />
           </section>
 
           {/* Positions */}
           <section className="mt-6">
             <h2 className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted-2">
-              Open positions ({positionsState.positions?.length ?? 0})
+              Open positions
+              {positionsState.positions
+                ? ` (${countText(positionsState.positions, (p) => stageOf(p) !== "done")})`
+                : ""}
             </h2>
             <WalletPositionsView
               positions={positionsState.positions}

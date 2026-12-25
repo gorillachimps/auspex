@@ -66,7 +66,7 @@ vercel link
 # In the dashboard, set:
 #   NEXT_PUBLIC_PRIVY_APP_ID
 #   NEXT_PUBLIC_SITE_URL=https://your-domain.tld
-#   NEXT_PUBLIC_POLYGON_RPC_URL=...   # not the public RPC at scale
+#   NEXT_PUBLIC_POLYGON_RPC_URL=...   # optional, see .env.example
 vercel --prod
 ```
 

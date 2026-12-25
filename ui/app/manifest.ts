@@ -5,7 +5,7 @@ export default function manifest(): MetadataRoute.Manifest {
     name: "Auspex",
     short_name: "Auspex",
     description:
-      "Crypto bets sorted by signal — distance to trigger and Clarity at a glance.",
+      "Crypto markets on Polymarket, with the live price they settle on.",
     start_url: "/",
     display: "standalone",
     background_color: "#07080b",
@@ -13,7 +13,7 @@ export default function manifest(): MetadataRoute.Manifest {
     icons: [
       {
         src: "/icon",
-        sizes: "32x32",
+        sizes: "192x192",
         type: "image/png",
       },
       {

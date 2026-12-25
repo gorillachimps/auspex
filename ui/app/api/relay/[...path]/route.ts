@@ -26,6 +26,16 @@ const ALLOWED: Record<string, "GET" | "POST"> = {
   submit: "POST",
 };
 
+/** The wallet a submission is for. Null when it can't be read. */
+function senderOf(body: string): string | null {
+  try {
+    const { from } = JSON.parse(body) as { from?: unknown };
+    return typeof from === "string" ? from.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
 async function forward(
   req: NextRequest,
   ctx: { params: Promise<{ path: string[] }> },
@@ -54,6 +64,14 @@ async function forward(
     return NextResponse.json({ error: "unsupported endpoint" }, { status: 404 });
   }
 
+  const body = req.method === "POST" ? await req.text() : undefined;
+  if (body !== undefined && senderOf(body) !== address.toLowerCase()) {
+    return NextResponse.json(
+      { error: "this relayer key only works for its owner's wallet" },
+      { status: 403 },
+    );
+  }
+
   const upstream = `${RELAYER_HOST}/${endpoint}${req.nextUrl.search}`;
   try {
     const resp = await fetch(upstream, {
@@ -63,11 +81,10 @@ async function forward(
         RELAYER_API_KEY_ADDRESS: address,
         "content-type": "application/json",
       },
-      body: req.method === "POST" ? await req.text() : undefined,
+      body,
       cache: "no-store",
     });
-    const body = await resp.text();
-    return new NextResponse(body, {
+    return new NextResponse(await resp.text(), {
       status: resp.status,
       headers: {
         "content-type": resp.headers.get("content-type") ?? "application/json",

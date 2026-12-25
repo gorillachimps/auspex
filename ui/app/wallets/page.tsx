@@ -23,9 +23,9 @@ export default function WalletsPage() {
           <div>
             <h1 className="text-xl font-semibold tracking-tight">Wallets</h1>
             <p className="mt-1 max-w-2xl text-sm text-muted">
-              Track other traders. Paste a Polygon address or ENS name to see
-              their open positions, recent trades, and a FIFO-realized P&L
-              curve. Follow a wallet to keep it on this page.
+              Look up any Polymarket trader. Paste their account address or
+              ENS name to see their open positions, recent trades and realized
+              profit. Follow a wallet to keep it on this page.
             </p>
           </div>
 
@@ -39,8 +39,7 @@ export default function WalletsPage() {
                 No followed wallets yet.
               </p>
               <p className="mt-1.5 text-center text-muted-2">
-                Track any Polymarket trader to see what they&apos;re buying,
-                their open positions, and their P&L over time.
+                Follow a trader to see here what they buy and sell.
               </p>
               <div className="mt-5 grid gap-3 sm:grid-cols-2">
                 <div className="rounded-md border border-border/60 bg-background/40 p-3 text-[12px]">
@@ -50,19 +49,14 @@ export default function WalletsPage() {
                   <ul className="mt-1.5 list-disc space-y-1 pl-4 text-muted-2">
                     <li>
                       The{" "}
-                      <a href="/" className="text-accent hover:underline">
-                        Whale fills ticker
-                      </a>{" "}
-                      on the home page — each fill shows a wallet you can
-                      click into.
+                      <a href="/leaderboard" className="text-accent hover:underline">
+                        leaderboard
+                      </a>
+                      , with the traders who made or traded the most.
                     </li>
                     <li>
-                      Any trader&apos;s Polymarket profile URL
-                      (polymarket.com/profile/0x…).
-                    </li>
-                    <li>
-                      Crypto-Twitter — sharp Polymarket bettors often share
-                      their wallet for receipts.
+                      A trader&apos;s profile page on Polymarket. The address is
+                      in the link: polymarket.com/profile/0x…
                     </li>
                   </ul>
                 </div>
@@ -71,22 +65,19 @@ export default function WalletsPage() {
                     What you&apos;ll see
                   </div>
                   <ul className="mt-1.5 list-disc space-y-1 pl-4 text-muted-2">
-                    <li>Their open positions, valued live.</li>
+                    <li>Their open positions at current prices.</li>
                     <li>
-                      FIFO-computed realized P&L over time (the chart
-                      Coinbase / dYdX use).
+                      What they made or lost on their sales, and how many of
+                      those made money.
                     </li>
-                    <li>Win rate, 30-day P&L, recent trade history.</li>
                     <li>
-                      Once you follow several, a unified feed of their
-                      recent fills shows up on this page.
+                      On this page: the latest trades of everyone you follow.
                     </li>
                   </ul>
                 </div>
               </div>
               <p className="mt-5 text-center text-[11px] text-muted-2">
-                Your follow list lives in your browser. No accounts, no
-                server-side persistence, no tracking.
+                The wallets you follow are saved in this browser only.
               </p>
             </section>
           ) : (

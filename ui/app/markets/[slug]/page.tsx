@@ -21,20 +21,23 @@ import { TriggerAlertButton } from "@/components/TriggerAlertButton";
 import { DisqusComments } from "@/components/DisqusComments";
 import { TopHolders } from "@/components/TopHolders";
 import { cn } from "@/lib/cn";
-import { getMarketBySlug, getMarkets } from "@/lib/data";
-import type { TableRow } from "@/lib/types";
+import { getConditionId, getMarketBySlug, getMarkets } from "@/lib/data";
+import { outcomeName, type TableRow } from "@/lib/types";
 import { getLivePrices } from "@/lib/livePrices";
 import { applyLivePrices } from "@/lib/liveOverlay";
 import {
+  fmtCoinPrice,
   fmtCompactUSD,
   fmtDaysLeft,
+  fmtDeadlineDate,
+  fmtEtMoment,
   fmtImpliedPct,
   fmtSignedPP,
   fmtSourceLabel,
-  fmtUSD,
   urgencyForEnd,
 } from "@/lib/format";
-import { familyMeta, FAMILY_TONE_CLASSES } from "@/lib/families";
+import { distanceText, lineText, priceSide } from "@/lib/priceRule";
+import { chipFamily, familyMeta, FAMILY_TONE_CLASSES } from "@/lib/families";
 import { summarizeRules } from "@/lib/rules";
 import { SITE_URL } from "@/lib/env-client";
 
@@ -63,37 +66,30 @@ type Props = {
  *  prose. Week-1 analytics showed market pages rank for question-shaped
  *  queries — the snippet is the ad. Google truncates ~160 chars, so the
  *  numbers go first and the rules tail is free to be cut. */
-function metaDescription(row: NonNullable<Awaited<ReturnType<typeof getMarketBySlug>>>): string {
+function metaDescription(row: TableRow): string {
   const bits: string[] = [];
   if (row.impliedYes != null && isFinite(row.impliedYes)) {
-    bits.push(`Market odds: ${Math.round(row.impliedYes * 100)}% YES`);
-  }
-  if (
-    row.liveState === "live" &&
-    !row.alreadyTriggered &&
-    row.currentValue != null &&
-    row.thresholdValue != null &&
-    row.distancePct != null &&
-    isFinite(row.distancePct)
-  ) {
-    const pct = Math.abs(row.distancePct) * 100;
     bits.push(
-      `${fmtCompactUSD(row.currentValue)} now, ${pct.toFixed(pct > 100 ? 0 : 1)}% from the ${fmtCompactUSD(row.thresholdValue)} trigger`,
+      `Market odds: ${Math.round(row.impliedYes * 100)}% ${outcomeName(row, "yes")}`,
     );
-  } else if (row.alreadyTriggered) {
-    bits.push("trigger already hit");
   }
-  if (row.endDate) {
-    const end = new Date(row.endDate);
-    if (isFinite(end.getTime())) {
-      bits.push(
-        `resolves by ${end.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`,
-      );
-    }
+  const distance = distanceText(row);
+  if (distance) {
+    bits.push(`price ${fmtCoinPrice(row.currentValue)}, ${distance}`);
   }
+  const end = fmtDeadlineDate(row.endDate);
+  if (end) bits.push(`ends ${end}`);
   const head = bits.join(" · ");
   const rules = summarizeRules(row);
   return head ? `${head}. ${rules}` : rules;
+}
+
+/** When the market ends: the exact moment if one price decides it then,
+ *  otherwise the last day. New York time, as in Polymarket's rules. */
+function endText(row: TableRow): string | null {
+  return row.observation === "close" || row.family === "up_down"
+    ? fmtEtMoment(row.endDate)
+    : fmtDeadlineDate(row.endDate);
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
@@ -110,32 +106,27 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   };
 }
 
-/** Live siblings for the related-markets block: same trading pair first (the
- *  "ETH $2,200 / $1,900 / dip" family a searcher is actually comparing), then
- *  same family, volume-ranked. Excludes the current market and anything whose
- *  close date has passed. This is the exit ramp for search visitors — half of
- *  week-2 traffic landed on ONE month-bound market page, and when such a
- *  market resolves its successor inherits visitors (and internal link equity)
- *  through this block. */
+/** Open markets for the related-markets block, busiest first: the same project
+ *  or coin, then the same kind of market. Search visitors often land on a
+ *  market that is about to end, and this is their way to the next one. */
 function pickRelated(all: TableRow[], current: TableRow, n = 5): TableRow[] {
-  const live = all.filter(
-    (r) =>
-      r.id !== current.id &&
-      r.liveState === "live" &&
-      urgencyForEnd(r.endDate) !== "ended",
-  );
-  const byVol = (a: TableRow, b: TableRow) => b.volume24h - a.volume24h;
-  const samePair = current.pair
-    ? live.filter((r) => r.pair === current.pair).sort(byVol)
-    : [];
-  const sameFamily = live
+  const nearness = (r: TableRow) => {
+    if (current.project && r.project === current.project) return 0;
+    if (current.symbol && r.symbol === current.symbol) return 0;
+    if (chipFamily(r.family) === chipFamily(current.family)) return 1;
+    return 2;
+  };
+  return all
     .filter(
       (r) =>
-        r.family === current.family &&
-        (!current.pair || r.pair !== current.pair),
+        r.id !== current.id &&
+        // Minutes long; over by the time someone clicks.
+        r.family !== "up_down" &&
+        nearness(r) < 2 &&
+        urgencyForEnd(r.endDate) !== "ended",
     )
-    .sort(byVol);
-  return [...samePair, ...sameFamily].slice(0, n);
+    .sort((a, b) => nearness(a) - nearness(b) || b.volume24h - a.volume24h)
+    .slice(0, n);
 }
 
 export default async function MarketDetailPage({ params }: Props) {
@@ -151,7 +142,9 @@ export default async function MarketDetailPage({ params }: Props) {
   // Same load() snapshot as getMarketBySlug — no extra I/O; ISR-cached with
   // the page.
   const related = pickRelated(await getMarkets(), row);
+  const conditionId = await getConditionId(row.id);
   const rowEnded = urgencyForEnd(row.endDate) === "ended";
+  const side = priceSide(row);
 
   const meta = familyMeta(row.family);
   const tone = FAMILY_TONE_CLASSES[meta.tone];
@@ -179,10 +172,10 @@ export default async function MarketDetailPage({ params }: Props) {
               >
                 {meta.label}
               </span>
-              {urgencyForEnd(row.endDate) === "ended" ? (
+              {rowEnded ? (
                 <span
                   className="inline-flex items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-amber-300 ring-1 ring-amber-400/40"
-                  title="Trading is closed. Waiting on oracle / arbitration to finalise the outcome."
+                  title="The end date has passed. The market is waiting for its result."
                 >
                   Settling
                 </span>
@@ -220,15 +213,19 @@ export default async function MarketDetailPage({ params }: Props) {
               bestAsk={row.bestAsk ?? null}
               fallbackImpliedYes={row.impliedYes}
             />
-            <BigStat
-              label="Current state"
-              value={
-                row.liveState === "live" && row.currentValue != null
-                  ? fmtUSD(row.currentValue)
-                  : "—"
-              }
-              hint={row.liveState === "deferred" ? "deferred" : undefined}
-            />
+            {row.liveState === "live" ? (
+              <BigStat
+                label="Price now"
+                value={fmtCoinPrice(row.currentValue)}
+                hint={fmtSourceLabel(row.source, row.pair)}
+              />
+            ) : (
+              <BigStat
+                label="Liquidity"
+                value={fmtCompactUSD(row.liquidity)}
+                hint="near the current odds"
+              />
+            )}
             <BigStat
               label="Volume"
               value={fmtCompactUSD(row.volumeTotal)}
@@ -246,43 +243,36 @@ export default async function MarketDetailPage({ params }: Props) {
                       ? "text-muted-2"
                       : undefined
               }
-              hint={
-                row.endDate ? new Date(row.endDate).toUTCString() : undefined
-              }
+              hint={endText(row) ?? undefined}
             />
           </div>
 
-          <div className="mt-6 grid gap-4 sm:grid-cols-2">
-            <Card title="Distance to YES">
-              <DeltaBar
-                distance={row.distancePct}
-                alreadyTriggered={row.alreadyTriggered}
-                deferred={row.liveState !== "live"}
-              />
-              {row.liveState === "live" && row.distancePct != null ? (
+          {side ? (
+            <div className="mt-6 grid gap-4 sm:grid-cols-2">
+              <Card title={`Distance to ${outcomeName(row, "yes")}`}>
+                <DeltaBar row={row} />
                 <p className="mt-2 text-[12px] text-muted">
-                  Trigger line: {row.thresholdValue != null ? fmtUSD(row.thresholdValue) : "—"} ·
-                  {" "}
-                  right now: {fmtUSD(row.currentValue)} ·
-                  {" "}
-                  {(row.distancePct * 100).toFixed(2)}% to go
+                  Needs {lineText(row)} · price now{" "}
+                  {fmtCoinPrice(row.currentValue)} · {distanceText(row)}.{" "}
+                  {side === "decided"
+                    ? "Any trade at the level counts, so this decides the market."
+                    : row.observation === "close"
+                      ? "Only the closing price at the end counts."
+                      : row.observation === "touch"
+                        ? "Any trade at the level before the end counts."
+                        : null}
                 </p>
-              ) : (
+              </Card>
+              <Card title="Flip score">
+                <RcBar rc={row.rc} />
                 <p className="mt-2 text-[12px] text-muted">
-                  This market resolves manually (subjective call), so we can&apos;t
-                  auto-track how close it is.
+                  {row.rc == null
+                    ? "The market is decided, so there is nothing left to flip."
+                    : "How easily the outcome can still change: price near its line (55%), end date close (30%), high volume (15%). It says nothing about which side wins."}
                 </p>
-              )}
-            </Card>
-            <Card title="Clarity">
-              <RcBar rc={row.rc} />
-              <p className="mt-2 text-[12px] text-muted">
-                How clearly this market resolves. We mix three things: how close the
-                live value is to triggering YES (55%), how soon the market closes (30%),
-                and how much volume it&apos;s seen (15%). Higher = cleaner read.
-              </p>
-            </Card>
-          </div>
+              </Card>
+            </div>
+          ) : null}
 
           <div className="mt-6">
             {/* Suspense boundary required: BuyPanel reads useSearchParams
@@ -304,12 +294,15 @@ export default async function MarketDetailPage({ params }: Props) {
               lands on the tape first. */}
           <div className="mt-6 grid gap-4 lg:grid-cols-2">
             <RecentTradesView
+              conditionId={conditionId}
               tokenYes={row.tokenYes ?? null}
               tokenNo={row.tokenNo ?? null}
+              outcomes={row.outcomes}
             />
             <OrderBookView
               tokenYes={row.tokenYes ?? null}
               tokenNo={row.tokenNo ?? null}
+              outcomes={row.outcomes}
             />
           </div>
 
@@ -317,12 +310,14 @@ export default async function MarketDetailPage({ params }: Props) {
             <DepthChart
               tokenYes={row.tokenYes ?? null}
               tokenNo={row.tokenNo ?? null}
+              outcomes={row.outcomes}
             />
           </div>
 
           <div className="mt-6 grid gap-4 lg:grid-cols-2">
             <TradePressureBar tokenYes={row.tokenYes ?? null} />
             <TradeSizeDistribution
+              conditionId={conditionId}
               tokenYes={row.tokenYes ?? null}
               tokenNo={row.tokenNo ?? null}
             />
@@ -330,39 +325,38 @@ export default async function MarketDetailPage({ params }: Props) {
 
           <div className="mt-6">
             <TopHolders
-              slug={row.slug}
+              conditionId={conditionId}
               tokenYes={row.tokenYes ?? null}
               tokenNo={row.tokenNo ?? null}
+              outcomes={row.outcomes}
             />
           </div>
 
           <Card className="mt-6" title="How this resolves">
             <p className="text-[13px] leading-relaxed text-foreground/90">
               {summarizeRules(row)}
-              {row.liveState === "deferred" && row.liveReason ? (
-                <span className="ml-2 text-muted">({row.liveReason})</span>
-              ) : null}
             </p>
             <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
-              <ResolveFact label="Settles by" value={fmtSourceLabel(row.source, row.pair)} />
               <ResolveFact
-                label="Resolution deadline"
-                value={row.endDate ? new Date(row.endDate).toUTCString() : "—"}
+                label="Settles by"
+                value={
+                  row.source
+                    ? fmtSourceLabel(row.source, row.pair)
+                    : "Polymarket's rules"
+                }
               />
-              <ResolveFact label="Oracle" value="UMA optimistic oracle" />
+              <ResolveFact label="Ends" value={endText(row) ?? "—"} />
             </dl>
             <p className="mt-3 text-[12px] leading-relaxed text-muted">
-              Outcomes are finalized by Polymarket via UMA&apos;s optimistic
-              oracle: a proposed result can be challenged during a dispute window
-              before it settles. {resolutionStateNote(row)}{" "}Auspex doesn&apos;t
-              control resolution — confirm the live oracle status on{" "}
+              This is a summary. Polymarket settles the market under its own
+              rules, which have more detail:{" "}
               <a
-                href={`https://polymarket.com/event/${row.slug}`}
+                href={`https://polymarket.com/market/${row.slug}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-accent hover:underline"
               >
-                Polymarket
+                read them on Polymarket
               </a>
               .
             </p>
@@ -382,8 +376,8 @@ export default async function MarketDetailPage({ params }: Props) {
             <Card
               title={
                 rowEnded
-                  ? "This market has closed — live related markets"
-                  : "Related live markets"
+                  ? "This market has ended. Related open markets"
+                  : "Related open markets"
               }
               className="mt-6"
             >
@@ -400,14 +394,12 @@ export default async function MarketDetailPage({ params }: Props) {
                       <span className="flex shrink-0 items-center gap-3 text-[12px] tabular">
                         <span className="text-muted">
                           {r.impliedYes != null
-                            ? `YES ${fmtImpliedPct(r.impliedYes)}`
+                            ? `${outcomeName(r, "yes")} ${fmtImpliedPct(r.impliedYes)}`
                             : "—"}
                         </span>
-                        {r.distancePct != null && isFinite(r.distancePct) && !r.alreadyTriggered ? (
-                          <span className="text-muted-2">
-                            {`${Math.abs(r.distancePct * 100).toFixed(Math.abs(r.distancePct * 100) > 100 ? 0 : 1)}% to go`}
-                          </span>
-                        ) : null}
+                        <span className="text-muted-2">
+                          {fmtDaysLeft(r.endDate)}
+                        </span>
                       </span>
                     </a>
                   </li>
@@ -426,7 +418,7 @@ export default async function MarketDetailPage({ params }: Props) {
 
           <div className="mt-6 flex flex-wrap items-center gap-3 text-[12px] text-muted">
             <a
-              href={`https://polymarket.com/event/${row.slug}`}
+              href={`https://polymarket.com/market/${row.slug}`}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 rounded border border-border-strong bg-surface px-3 py-1.5 text-foreground hover:bg-surface-2"
@@ -504,40 +496,18 @@ function ResolveFact({ label, value }: { label: string; value: string }) {
   );
 }
 
-/** Honest, data-derived resolution-state note. We surface the UMA *mechanism*
- *  and the lifecycle phase inferred from the close date — we deliberately do
- *  NOT invent a specific dispute status we can't verify on-chain here. */
-function resolutionStateNote(row: { endDate: string | null }): string {
-  return urgencyForEnd(row.endDate) === "ended"
-    ? "Trading has closed; it's now in the resolution / arbitration window."
-    : "It's still open for trading until the deadline above.";
-}
-
-/** Build the pre-filled text for share-to-X / Farcaster. Includes the market
- *  question and a short factoid line so a casual viewer can grasp the bet
- *  without clicking through. */
-function buildShareText(row: {
-  question: string;
-  impliedYes: number | null;
-  liveState: string;
-  distancePct: number | null;
-  alreadyTriggered?: boolean | null;
-  thresholdValue?: number | null;
-  currentValue?: number | null;
-}): string {
+/** Text for sharing on X and Farcaster: the question, where the price stands and
+ *  the odds, so that a reader gets the point without opening the link. */
+function buildShareText(row: TableRow): string {
   const parts: string[] = [row.question];
-  if (
-    row.liveState === "live" &&
-    row.distancePct != null &&
-    !row.alreadyTriggered
-  ) {
-    const pct = (row.distancePct * 100).toFixed(1);
-    parts.push(`Δ ${pct}% to trigger.`);
-  } else if (row.alreadyTriggered) {
-    parts.push("✓ triggered.");
+  const distance = distanceText(row);
+  if (distance) {
+    parts.push(`Price ${fmtCoinPrice(row.currentValue)}, ${distance}.`);
   }
   if (row.impliedYes != null) {
-    parts.push(`Implied YES ${(row.impliedYes * 100).toFixed(0)}%.`);
+    parts.push(
+      `Odds of ${outcomeName(row, "yes")}: ${fmtImpliedPct(row.impliedYes)}.`,
+    );
   }
   return parts.join(" ");
 }

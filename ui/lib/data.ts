@@ -44,7 +44,7 @@ async function resolveDataPath(): Promise<string> {
 }
 
 // ---------------------------------------------------------------------------
-// Snapshot sourcing: fetch first, disk as fallback.
+// Snapshot sourcing: GitHub or the bundled copy, whichever is newer.
 //
 // The pipeline commits a fresh snapshot every few hours. Each of those commits
 // used to trigger a Vercel rebuild — ~21 CPU-minutes producing byte-identical
@@ -53,9 +53,9 @@ async function resolveDataPath(): Promise<string> {
 // is decoupled from deploys and data-only commits skip the build entirely
 // (see ui/vercel.json's ignoreCommand).
 //
-// The on-disk copy (synced into ./data by the `prebuild` script) stays as the
-// fallback: if the fetch fails, we serve the last-built snapshot rather than
-// erroring. It may be older, which the snapshot-age chip reports honestly.
+// The on-disk copy (synced into ./data by the `prebuild` script) is used when
+// the fetch fails and as long as GitHub has nothing newer. The snapshot-age chip
+// shows its age.
 const REMOTE_BASE =
   process.env.SNAPSHOT_BASE_URL ??
   "https://raw.githubusercontent.com/gorillachimps/auspex/main/data";
@@ -95,26 +95,20 @@ function parseSnapshotAt(metaText: string): string | null {
   return null;
 }
 
-/** The pre-existing on-disk path: bundled snapshot + sidecar meta, mtime last. */
-async function readLocalSnapshot(): Promise<{ buf: string; snapshotAt: string }> {
-  const DATA_PATH = await resolveDataPath();
-  const [buf, info] = await Promise.all([
-    readFile(DATA_PATH, "utf-8"),
-    stat(DATA_PATH),
-  ]);
-  // Prefer the sidecar meta written at build time; fall back to file mtime
-  // so local-dev (where the meta file may not exist yet) still works.
-  let snapshotAt = info.mtime.toISOString();
+/** When the snapshot bundled with this build was made. Prefers the sidecar meta
+ *  written at build time; falls back to file mtime so local-dev (where the meta
+ *  file may not exist yet) still works. */
+async function bundledSnapshotAt(): Promise<string> {
   const metaPath = await resolveFirst(META_CANDIDATES);
   if (metaPath) {
     try {
       const fromMeta = parseSnapshotAt(await readFile(metaPath, "utf-8"));
-      if (fromMeta) snapshotAt = fromMeta;
+      if (fromMeta) return fromMeta;
     } catch {
       // ignore unreadable meta; fall back to mtime
     }
   }
-  return { buf, snapshotAt };
+  return (await stat(await resolveDataPath())).mtime.toISOString();
 }
 
 type Loaded = {
@@ -143,13 +137,12 @@ function load(): Promise<Loaded> {
 }
 
 async function refresh(): Promise<Loaded> {
-  if (cached?.source === "remote" && cached.settled) {
+  if (cached?.settled) {
     const meta = await fetchRemote("snapshot-meta.json");
     const metaAt = meta ? parseSnapshotAt(meta) : null;
-    // Keep the parsed copy unless the remote snapshot is newer. A failed check
-    // must not swap a recent remote copy for the older snapshot bundled at
-    // build time, and a CDN edge still serving an older meta must not make
-    // this instance step back to older data.
+    // Keep the parsed copy unless the remote snapshot is newer. A CDN edge
+    // still serving an older meta must not make this instance step back to
+    // older data.
     if (metaAt === null || Date.parse(metaAt) <= Date.parse(cached.snapshotAt)) {
       cached = { ...cached, at: Date.now() };
       return cached;
@@ -164,27 +157,38 @@ async function refresh(): Promise<Loaded> {
     fetchRemote("snapshot-meta.json"),
   ]);
   const remoteAt = remoteMeta ? parseSnapshotAt(remoteMeta) : null;
-  const olderThanCached =
-    cached?.source === "remote" &&
-    remoteAt !== null &&
-    Date.parse(remoteAt) < Date.parse(cached.snapshotAt);
+  if (
+    cached &&
+    !(
+      remoteData &&
+      remoteAt &&
+      Date.parse(remoteAt) >= Date.parse(cached.snapshotAt)
+    )
+  ) {
+    // The download failed, or a CDN edge answered with an older snapshot. The
+    // copy in memory is the better one; keep it and retry later.
+    cached = { ...cached, at: Date.now() };
+    return cached;
+  }
 
+  // A cold instance uses the bundled snapshot unless GitHub has a newer one.
+  // For some minutes after a push GitHub still serves the previous files, and
+  // those can lack fields that this build's code relies on.
+  const bundledAt = cached ? null : await bundledSnapshotAt();
   let buf: string;
   let snapshotAt: string;
   let source: Loaded["source"];
-  if (remoteData && remoteAt && !olderThanCached) {
+  if (
+    remoteData &&
+    remoteAt &&
+    !(bundledAt && Date.parse(remoteAt) <= Date.parse(bundledAt))
+  ) {
     buf = remoteData;
     snapshotAt = remoteAt;
     source = "remote";
-  } else if (cached?.source === "remote") {
-    // The download failed, or a CDN edge answered with an older snapshot. The
-    // copy in memory is newer than either alternative; keep it and retry later.
-    cached = { ...cached, at: Date.now() };
-    return cached;
   } else {
-    const local = await readLocalSnapshot();
-    buf = local.buf;
-    snapshotAt = local.snapshotAt;
+    buf = await readFile(await resolveDataPath(), "utf-8");
+    snapshotAt = bundledAt!;
     source = "disk";
   }
 
@@ -229,7 +233,8 @@ async function refresh(): Promise<Loaded> {
     throw new Error(`enriched-markets.json (${source}): parsed to 0 markets`);
   }
   const rows = raw.map(projectToRow);
-  const settled = Date.now() - Date.parse(snapshotAt) >= PAIR_SETTLE_MS;
+  const settled =
+    source === "disk" || Date.now() - Date.parse(snapshotAt) >= PAIR_SETTLE_MS;
   cached = { rows, raw, snapshotAt, source, at: Date.now(), settled };
   return cached;
 }
@@ -237,6 +242,18 @@ async function refresh(): Promise<Loaded> {
 export async function getMarkets(): Promise<TableRow[]> {
   const { rows } = await load();
   return rows;
+}
+
+/** Markets for the home list and the API, most traded first. Leaves out Up/Down
+ *  rounds that are over: they last minutes to hours, so between two data
+ *  refreshes most of the listed ones end. */
+export async function getRankedMarkets(): Promise<TableRow[]> {
+  const now = Date.now();
+  return (await getMarkets())
+    .filter(
+      (r) => r.family !== "up_down" || !(Date.parse(r.endDate ?? "") <= now),
+    )
+    .sort((a, b) => b.volumeTotal - a.volumeTotal);
 }
 
 export async function getRawMarkets(): Promise<EnrichedMarket[]> {
@@ -273,6 +290,13 @@ export async function getMarketBySlug(slug: string): Promise<TableRow | null> {
   const base = stableSlugBase(slug);
   if (base === slug) return null;
   return rows.find((r) => stableSlugBase(r.slug) === base) ?? null;
+}
+
+/** Polymarket's condition id, which its trade and holder lists are keyed by.
+ *  Kept out of TableRow because only the market page needs it. */
+export async function getConditionId(marketId: string): Promise<string | null> {
+  const { raw } = await load();
+  return raw.find((m) => m.id === marketId)?.condition_id ?? null;
 }
 
 /** Look up full rows for a set of market ids. Used by Trigger Radar's watcher

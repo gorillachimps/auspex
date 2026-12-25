@@ -10,14 +10,19 @@ import {
   Wallet,
   X,
 } from "lucide-react";
+import { fetchTradesPage } from "@/lib/dataApi";
 import { useClobSession } from "@/lib/useClobSession";
+import { useMarketLookup } from "@/lib/useMarketLookup";
+import type { Trade } from "@/lib/walletPnl";
 import { cn } from "@/lib/cn";
 import { csvFilename, downloadCsv, toCsv } from "@/lib/csv";
 import { fmtAgoUnixWithSuffix, fmtShares, fmtUSD } from "@/lib/format";
+import { SessionNotice } from "./SessionNotice";
 import { EmptyState } from "./ui/EmptyState";
 import { LoadingState } from "./ui/LoadingState";
 import { SortableTh, Td, Th } from "./ui/DataTable";
 import type { SortDir } from "./ui/DataTable";
+import { MarketLink } from "./MarketLink";
 import { MobileTradeList } from "./MobileTradeList";
 
 type SideFilter = "all" | "buys" | "sells";
@@ -29,25 +34,6 @@ const fmtAge = fmtAgoUnixWithSuffix;
 const fmtSize = fmtShares;
 
 const REFRESH_MS = 60_000;
-const HOST = "https://data-api.polymarket.com";
-
-type Trade = {
-  proxyWallet?: string;
-  side: "BUY" | "SELL";
-  asset: string; // token id
-  conditionId?: string;
-  outcome?: string; // "Yes" | "No"
-  outcomeIndex?: number; // 0 | 1
-  price: number;
-  size: number;
-  sizeUsdc?: number;
-  title?: string;
-  slug?: string;
-  icon?: string;
-  eventSlug?: string;
-  transactionHash?: string;
-  timestamp: number; // unix seconds (data-api convention)
-};
 
 type State = {
   trades: Trade[] | null;
@@ -90,15 +76,10 @@ export function ActivityView() {
       }
       setState((s) => ({ ...s, loading: true, error: null }));
       try {
-        // takerOnly defaults to true upstream — false so maker fills also appear.
-        const url = `${HOST}/trades?user=${funder}&limit=200&takerOnly=false`;
-        const r = await fetch(url, { cache: "no-store" });
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
-        const data = await r.json();
+        const { trades } = await fetchTradesPage({ user: funder, limit: 200 });
         if (cancelled) return;
-        const trades: Trade[] = Array.isArray(data) ? data : [];
         // Defensive sort: newest first.
-        trades.sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
+        trades.sort((a, b) => b.timestamp - a.timestamp);
         setState({ trades, loading: false, error: null });
       } catch (e) {
         if (cancelled) return;
@@ -126,13 +107,20 @@ export function ActivityView() {
     };
   }, [funder]);
 
+  const tokenIds = useMemo(
+    () => (state.trades ?? []).map((t) => t.asset),
+    [state.trades],
+  );
+  const pages = useMarketLookup(tokenIds);
+  const listed = (tokenId: string) => tokenId in pages;
+
   const summary = useMemo(() => {
     if (!state.trades) return null;
     let buys = 0;
     let sells = 0;
     let totalUsdc = 0;
     for (const t of state.trades) {
-      const usdc = t.sizeUsdc != null ? t.sizeUsdc : t.size * t.price;
+      const usdc = t.size * t.price;
       if (isFinite(usdc)) totalUsdc += usdc;
       if (t.side === "BUY") buys++;
       else if (t.side === "SELL") sells++;
@@ -157,7 +145,7 @@ export function ActivityView() {
 
     const dir = sortDir === "asc" ? 1 : -1;
     const cmpNum = (a: number, b: number) => (a - b) * dir;
-    const usdcOf = (t: Trade) => (t.sizeUsdc != null ? t.sizeUsdc : t.size * t.price);
+    const usdcOf = (t: Trade) => t.size * t.price;
     const outcomeOf = (t: Trade) =>
       t.outcome ??
       (t.outcomeIndex === 0 ? "Yes" : t.outcomeIndex === 1 ? "No" : "");
@@ -204,7 +192,7 @@ export function ActivityView() {
     const rows = trades.map((t) => {
       const ts = t.timestamp ?? 0;
       const iso = ts > 0 ? new Date(ts * 1000).toISOString() : "";
-      const usdc = t.sizeUsdc != null ? t.sizeUsdc : t.size * t.price;
+      const usdc = t.size * t.price;
       const outcomeText =
         t.outcome ??
         (t.outcomeIndex === 0
@@ -229,54 +217,17 @@ export function ActivityView() {
     downloadCsv(csvFilename("trades"), toCsv(headers, rows));
   }
 
-  if (
-    session.status === "loading" ||
-    session.status === "linking" ||
-    session.status === "deriving"
-  ) {
-    return (
-      <div className="mt-6">
-        <LoadingState
-          variant="panel"
-          title={session.status === "linking" ? "Finding your account…" : "Connecting…"}
-          body="Looking up your Polymarket account."
-        />
-      </div>
-    );
-  }
-
-  // Fills come from the PUBLIC /trades endpoint keyed by the funder address —
-  // no CLOB auth ("ready") required. Gate on having a funder, exactly like the
-  // Positions tab, so a freshly-connected wallet that hasn't signed a CLOB
-  // session yet (status "linked") still sees its history. Requiring "ready"
-  // here hid fills behind "Connect your wallet" until the first order.
-  if (!funder) {
-    return (
-      <div className="mt-6">
-        <EmptyState
-          icon={<Wallet className="h-5 w-5 text-muted" aria-hidden="true" />}
-          title={
-            session.status === "no-funder"
-              ? "No Polymarket account found for this wallet"
-              : "Connect your wallet to see fills"
-          }
-          body={
-            session.status === "no-funder"
-              ? "This wallet has no Polymarket account yet. Add one from the Connect menu, then your fills will show up here."
-              : "Use the Connect button in the top-right. Your fill history will show up here once you've placed your first trade."
-          }
-        />
-      </div>
-    );
-  }
+  // Trades are public and are read by account address, so they show up before
+  // the user has signed in to Polymarket.
+  if (!funder) return <SessionNotice session={session} what="trades" />;
 
   if (state.loading && !state.trades) {
     return (
       <div className="mt-6">
         <LoadingState
           variant="panel"
-          title="Pulling your fills…"
-          body="Fetching from Polymarket. This usually takes a second."
+          title="Loading your trades…"
+          body="Fetching them from Polymarket."
         />
       </div>
     );
@@ -286,8 +237,8 @@ export function ActivityView() {
     return (
       <div className="mt-6">
         <EmptyState
-          title="Couldn't load your fills"
-          body={state.error}
+          title="Couldn't load your trades"
+          body={`${state.error}. The next try is in a minute.`}
           tone="error"
         />
       </div>
@@ -299,8 +250,8 @@ export function ActivityView() {
       <div className="mt-6">
         <EmptyState
           icon={<Wallet className="h-5 w-5 text-muted" aria-hidden="true" />}
-          title="No fills yet"
-          body="Place a YES or NO order from the screener — any filled shares show up here."
+          title="No trades yet"
+          body="Every order that fills shows up here."
         />
       </div>
     );
@@ -313,7 +264,7 @@ export function ActivityView() {
       {summary ? (
         <div className="mb-3 flex flex-wrap items-center gap-3 rounded-md border border-border bg-surface/40 px-3 py-2 text-[12px]">
           <Stat
-            label={filterActive ? "Shown" : "Total fills"}
+            label={filterActive ? "Shown" : "Trades"}
             value={
               filterActive
                 ? `${shownCount.toLocaleString()} / ${summary.count.toLocaleString()}`
@@ -404,7 +355,7 @@ export function ActivityView() {
       {filterActive && shownCount === 0 ? (
         <div className="rounded-md border border-border bg-surface/40 px-6 py-10 text-center">
           <p className="text-sm text-muted">
-            No fills match your filter.{" "}
+            No trades match your filter.{" "}
             <button
               type="button"
               onClick={() => {
@@ -419,7 +370,7 @@ export function ActivityView() {
         </div>
       ) : (
       <>
-      <MobileTradeList trades={filteredTrades ?? []} />
+      <MobileTradeList trades={filteredTrades ?? []} listed={listed} />
       <div className="hidden sm:block overflow-x-auto rounded-md border border-border bg-surface/20 scrollbar-thin">
         <table className="w-full min-w-[900px] border-separate border-spacing-0 text-sm">
           <thead>
@@ -437,10 +388,9 @@ export function ActivityView() {
           <tbody>
             {(filteredTrades ?? []).map((t, i) => {
               const ts = t.timestamp ?? 0;
-              const usdc =
-                t.sizeUsdc != null ? t.sizeUsdc : t.size * t.price;
+              const usdc = t.size * t.price;
               const outcomeText = t.outcome ?? (t.outcomeIndex === 0 ? "Yes" : t.outcomeIndex === 1 ? "No" : "—");
-              const isYes = /^yes$/i.test(outcomeText);
+              const isYes = /^(yes|up)$/i.test(outcomeText);
               const bullish =
                 (t.side === "BUY" && isYes) || (t.side === "SELL" && !isYes);
               const sideTone = bullish
@@ -464,22 +414,12 @@ export function ActivityView() {
                     </span>
                   </Td>
                   <Td>
-                    {t.slug && t.title ? (
-                      <a
-                        href={`/markets/${t.slug}`}
-                        className="block max-w-[28rem] truncate text-[12px] text-foreground hover:text-accent hover:underline"
-                        title={t.title}
-                      >
-                        {t.title}
-                      </a>
-                    ) : (
-                      <span
-                        className="font-mono text-[11px] text-muted-2"
-                        title={t.asset}
-                      >
-                        {(t.asset ?? "—").slice(0, 14)}…
-                      </span>
-                    )}
+                    <MarketLink
+                      slug={t.slug}
+                      title={t.title}
+                      listed={listed(t.asset)}
+                      className="block max-w-[28rem] truncate text-[12px] text-foreground"
+                    />
                   </Td>
                   <Td>
                     <span

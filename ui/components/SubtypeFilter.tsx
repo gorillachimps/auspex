@@ -17,6 +17,7 @@ export function SubtypeFilter({ active, onChange, counts }: Props) {
         const isActive = active === chip.family;
         const tone = FAMILY_TONE_CLASSES[chip.tone];
         const n = counts[chip.family] ?? 0;
+        if (n === 0 && !isActive && chip.family !== "all") return null;
         return (
           <button
             key={chip.family}

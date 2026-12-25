@@ -1,35 +1,11 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { fetchPositions, type Position } from "./dataApi";
 
-const POSITIONS_HOST = "https://data-api.polymarket.com";
 const REFRESH_MS = 30_000;
 
-/** Shape of one row from data-api.polymarket.com/positions. */
-export type Position = {
-  proxyWallet: string;
-  asset: string; // conditional-token ID (uint256 decimal string)
-  conditionId: string;
-  size: number; // shares currently held
-  avgPrice: number; // volume-weighted entry price
-  initialValue: number; // size × avgPrice
-  currentValue: number; // size × curPrice
-  cashPnl: number; // unrealized P&L in USDC
-  percentPnl: number; // unrealized P&L as a percentage (e.g. 25 = +25%)
-  totalBought: number;
-  realizedPnl: number; // realized P&L from any prior SELLs of this position
-  curPrice: number; // current mid (server-computed snapshot)
-  redeemable: boolean;
-  mergeable: boolean;
-  title: string;
-  slug: string;
-  icon?: string;
-  eventSlug?: string;
-  outcome: string; // "Yes" | "No"
-  outcomeIndex: number; // 0 | 1
-  endDate?: string;
-  negativeRisk?: boolean;
-};
+export type { Position };
 
 export type PositionsState = {
   positions: Position[] | null;
@@ -53,8 +29,8 @@ const EMPTY: PositionsState = {
  *
  * Before this, every consumer (TotalBalance, useTabTitleBadge,
  * useSettlementNotifications, each PositionCard via useUserMarketPositions,
- * and PortfolioView's own inline copy) ran an independent 30s poll against
- * /positions for the SAME wallet — 4-5 concurrent identical requests, and a
+ * and PortfolioView's own inline copy) ran an independent 30s positions poll
+ * for the SAME wallet — 4-5 concurrent identical requests, and a
  * thundering herd of refetches on every `auspex:order-placed`. Now there is
  * exactly one poll per funder, fanned out to all subscribers. Mirrors the
  * cache pattern in useMarketLookup.
@@ -98,18 +74,9 @@ async function load(funder: `0x${string}`) {
   entry.pendingReload = false;
   emit(entry, { loading: true, error: null });
   try {
-    const url = `${POSITIONS_HOST}/positions?user=${funder}&sizeThreshold=0`;
-    const r = await fetch(url, { cache: "no-store" });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const data = await r.json();
-    // A malformed 200 (non-array body, e.g. {error:...}) must NOT be read as
-    // "zero positions" — that would erase the last-known portfolio and mark the
-    // poll successful. Treat it as an error so prior positions survive.
-    if (!Array.isArray(data)) {
-      throw new Error("Unexpected /positions response shape (expected array)");
-    }
+    const positions = await fetchPositions(funder);
     emit(entry, {
-      positions: data as Position[],
+      positions,
       loading: false,
       error: null,
       fetchedAt: Date.now(),
@@ -212,41 +179,32 @@ export function useUserPositions(
   return snap;
 }
 
-/** Filtered view: only positions whose `asset` matches one of the given token
- *  IDs. Useful on a market detail page where you want this market's entries
- *  for the PositionCard. Shares the same underlying poll as every other
+/** The positions in one market, given its [YES, NO] token IDs. Used by the
+ *  market page's PositionCard. Shares the same underlying poll as every other
  *  consumer of useUserPositions for this funder. */
 export function useUserMarketPositions(
   funder: `0x${string}` | null | undefined,
-  tokenIds: (string | null | undefined)[],
+  tokenIds: [string | null | undefined, string | null | undefined],
 ): {
   yes: Position | null;
   no: Position | null;
-  loading: boolean;
+  /** False until the first answer: "none" isn't known before that. */
+  loaded: boolean;
   error: string | null;
-  refresh: () => void;
 } {
   const state = useUserPositions(funder);
-  const key = tokenIds.filter(Boolean).join(",");
+  const key = tokenIds.join(",");
 
   return useMemo(() => {
-    const wanted = new Set(tokenIds.filter((t): t is string => Boolean(t)));
-    const positions = state.positions ?? [];
-    let yes: Position | null = null;
-    let no: Position | null = null;
-    for (const p of positions) {
-      if (!wanted.has(p.asset)) continue;
-      // outcomeIndex 0 = YES, 1 = NO on Polymarket binary markets.
-      if (p.outcomeIndex === 0 || /^yes$/i.test(p.outcome)) yes = p;
-      else if (p.outcomeIndex === 1 || /^no$/i.test(p.outcome)) no = p;
-    }
+    const [yesId, noId] = tokenIds;
+    const find = (id: string | null | undefined) =>
+      (id && state.positions?.find((p) => p.asset === id)) || null;
     return {
-      yes,
-      no,
-      loading: state.loading,
+      yes: find(yesId),
+      no: find(noId),
+      loaded: state.positions != null,
       error: state.error,
-      refresh: state.refresh,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state.positions, state.loading, state.error, state.refresh, key]);
+  }, [state.positions, state.error, key]);
 }

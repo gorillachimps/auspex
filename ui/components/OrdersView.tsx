@@ -4,15 +4,19 @@ import { useEffect, useMemo, useState } from "react";
 import { Loader2, X, AlertCircle, RefreshCw, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import type { ClobClient, OpenOrder } from "@polymarket/clob-client-v2";
+import { explainOrderError } from "@/lib/orderRules";
 import { useClobSession } from "@/lib/useClobSession";
-import { useEnsureClientOnMount } from "@/lib/useEnsureClientOnMount";
-import { useMarketLookup } from "@/lib/useMarketLookup";
+import { useAutoSignIn } from "@/lib/useAutoSignIn";
+import { useMarketNames } from "@/lib/useMarketNames";
 import { cn } from "@/lib/cn";
 import {
   fmtAgoUnix,
   fmtPrice as fmtPriceN,
   fmtUSD as fmtUSDCanonical,
 } from "@/lib/format";
+import { MarketLink } from "./MarketLink";
+import { MobileOrderList } from "./MobileOrderList";
+import { SessionNotice } from "./SessionNotice";
 import { EmptyState } from "./ui/EmptyState";
 import { LoadingState } from "./ui/LoadingState";
 import { Td as PrimitiveTd, Th as PrimitiveTh } from "./ui/DataTable";
@@ -34,9 +38,7 @@ const fmtAge = fmtAgoUnix;
 
 export function OrdersView() {
   const session = useClobSession();
-  // Navigating to /orders implies the user wants to see their orders.
-  // Auto-derive CLOB credentials so the prompt has obvious context.
-  useEnsureClientOnMount();
+  useAutoSignIn();
   const [orders, setOrders] = useState<OpenOrder[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,6 +71,9 @@ export function OrdersView() {
     }
     window.addEventListener("auspex:order-placed", onOrderPlaced);
 
+    // Another client means another account.
+    setOrders(null);
+    setError(null);
     if (session.client) load(session.client);
     return () => {
       cancelled = true;
@@ -94,7 +99,7 @@ export function OrdersView() {
       toast.success("Order cancelled", { id: toastId, duration: 4000 });
       setOrders((prev) => prev?.filter((o) => o.id !== id) ?? null);
     } catch (e) {
-      toast.error(`Cancel failed: ${(e as Error).message}`, {
+      toast.error(`Not cancelled. ${explainOrderError((e as Error).message ?? "")}`, {
         id: toastId,
         duration: 6000,
       });
@@ -135,7 +140,7 @@ export function OrdersView() {
         const failedSet = new Set(failedIds);
         setOrders((prev) => prev?.filter((o) => failedSet.has(o.id)) ?? null);
         toast.warning(
-          `Cancelled ${ids.length - failedIds.length} of ${ids.length} — ${failedIds.length} still open.`,
+          `Cancelled ${ids.length - failedIds.length} of ${ids.length}. ${failedIds.length} still open.`,
           { id: toastId, duration: 8000 },
         );
       } else {
@@ -146,7 +151,7 @@ export function OrdersView() {
         setOrders([]);
       }
     } catch (e) {
-      toast.error(`Cancel-all failed: ${(e as Error).message}`, {
+      toast.error(`Not cancelled. ${explainOrderError((e as Error).message ?? "")}`, {
         id: toastId,
         duration: 8000,
       });
@@ -173,7 +178,7 @@ export function OrdersView() {
     () => (orders ?? []).map((o) => o.asset_id).filter(Boolean),
     [orders],
   );
-  const lookup = useMarketLookup(orderTokenIds);
+  const names = useMarketNames(orderTokenIds);
 
   const summary = useMemo(() => {
     if (!orders) return null;
@@ -195,82 +200,37 @@ export function OrdersView() {
     return { buys, sells, notional, unfilled };
   }, [orders]);
 
-  if (session.status === "disabled") {
+  if (session.status !== "ready") {
+    return <SessionNotice session={session} what="open orders" />;
+  }
+  if (error && !orders) {
     return (
       <div className="mt-8">
         <EmptyState
-          title="Trading isn't enabled on this deploy"
-          body="The screener still works — head back to the home page to browse markets."
-        />
-      </div>
-    );
-  }
-  if (session.status === "loading") {
-    return (
-      <div className="mt-8">
-        <LoadingState
-          variant="panel"
-          title="Connecting…"
-          body="Setting up the wallet connection."
-        />
-      </div>
-    );
-  }
-  if (session.status === "unconnected") {
-    return (
-      <div className="mt-8">
-        <EmptyState
-          title="Connect your wallet to see open orders"
-          body="Use the Connect button in the top-right."
-        />
-      </div>
-    );
-  }
-  if (session.status === "no-funder") {
-    return (
-      <div className="mt-8">
-        <EmptyState
-          title="One more step — set your deposit wallet"
-          body="Open the Connect menu in the top-right."
-        />
-      </div>
-    );
-  }
-  if (session.status === "error") {
-    return (
-      <div className="mt-8">
-        <EmptyState
-          title="Couldn't sign you in"
-          body={session.error ?? "Unknown error"}
+          title="Couldn't load your orders"
+          body={`${explainOrderError(error)} The next try is in ${REFRESH_MS / 1000} seconds.`}
           tone="error"
         />
       </div>
     );
   }
-  if (loading && !orders) {
+  if (!orders) {
     return (
       <div className="mt-8">
         <LoadingState
           variant="panel"
-          title="Pulling your open orders…"
-          body="Fetching from Polymarket."
+          title="Loading your open orders…"
+          body="Fetching them from Polymarket."
         />
       </div>
     );
   }
-  if (error) {
-    return (
-      <div className="mt-8">
-        <EmptyState title="Couldn't load your orders" body={error} tone="error" />
-      </div>
-    );
-  }
-  if (!orders || orders.length === 0) {
+  if (orders.length === 0) {
     return (
       <div className="mt-8">
         <EmptyState
           title="No open orders"
-          body="Place a YES or NO order from the screener and it'll show up here until it fills or you cancel it."
+          body="Limit orders wait here until they fill or you cancel them."
         />
       </div>
     );
@@ -287,7 +247,7 @@ export function OrdersView() {
             <Stat label="Sells" value={summary.sells.toLocaleString()} tone="rose" />
             <span className="text-border-strong" aria-hidden="true">·</span>
             <Stat
-              label="Notional"
+              label="Worth"
               value={fmtNotional(summary.notional)}
               hint={`${fmtNotional(summary.unfilled)} unfilled`}
             />
@@ -318,7 +278,18 @@ export function OrdersView() {
           </button>
         </div>
       </div>
-      <div className="overflow-x-auto">
+      {error ? (
+        <p className="mb-2 text-[12px] text-amber-300" role="status">
+          The last refresh failed, so this list may be out of date.
+        </p>
+      ) : null}
+      <MobileOrderList
+        orders={orders}
+        names={names}
+        cancelling={cancelling}
+        onCancel={cancelOne}
+      />
+      <div className="hidden overflow-x-auto sm:block">
       <table className="w-full min-w-[1080px] border-separate border-spacing-0 text-sm">
         <thead>
           <tr>
@@ -338,7 +309,7 @@ export function OrdersView() {
             const matched = parseFloat(o.size_matched);
             const total = parseFloat(o.original_size);
             const pct = total > 0 ? (matched / total) * 100 : 0;
-            const market = lookup[o.asset_id];
+            const market = names[o.asset_id];
             return (
               <tr
                 key={o.id}
@@ -346,13 +317,12 @@ export function OrdersView() {
               >
                 <Td>
                   {market ? (
-                    <a
-                      href={`/markets/${market.slug}`}
-                      className="block max-w-[24rem] truncate text-[12px] text-foreground hover:text-accent hover:underline"
+                    <MarketLink
+                      slug={market.slug}
                       title={market.question}
-                    >
-                      {market.question}
-                    </a>
+                      listed={market.listed}
+                      className="block max-w-[24rem] truncate text-[12px] text-foreground"
+                    />
                   ) : (
                     <span
                       className="font-mono text-[11px] text-muted-2"

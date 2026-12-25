@@ -26,7 +26,22 @@ export type SavedFilter = {
   live?: boolean;
   /** Sort column id and direction, e.g. "volume24h:desc". */
   sort?: string | null;
+  /** Number filters as typed. Views saved before December 2026 lack them. */
+  numbers?: NumberFilters;
 };
+
+/** The screener's number filters. The keys are also their URL parameters. */
+export const NUMBER_FILTERS = {
+  minVol: "24h volume from $",
+  minDepth: "depth from $",
+  maxDist: "distance up to %",
+  minRc: "flip score from ",
+} as const;
+export type NumberFilters = Partial<Record<keyof typeof NUMBER_FILTERS, string>>;
+
+const numberFilterKeys = Object.keys(NUMBER_FILTERS) as Array<
+  keyof typeof NUMBER_FILTERS
+>;
 
 function readAll(): SavedFilter[] {
   if (typeof window === "undefined") return [];
@@ -76,6 +91,10 @@ export function toScreenerUrl(f: SavedFilter): string {
   // to "days:asc", so a view saved with the old default silently lost its sort
   // on reload. Don't couple to a default that can drift; just round-trip it.)
   if (f.sort) params.set("sort", f.sort);
+  for (const key of numberFilterKeys) {
+    const value = f.numbers?.[key];
+    if (value) params.set(key, value);
+  }
   const qs = params.toString();
   return qs ? `/?${qs}` : "/";
 }
@@ -88,6 +107,14 @@ export function describeSavedFilter(f: SavedFilter): string {
   if (f.search) parts.push(`"${f.search}"`);
   if (f.starred) parts.push("starred");
   if (f.live) parts.push("live");
+  for (const key of numberFilterKeys) {
+    const value = f.numbers?.[key];
+    if (value) {
+      parts.push(
+        key === "maxDist" ? `distance up to ${value}%` : `${NUMBER_FILTERS[key]}${value}`,
+      );
+    }
+  }
   return parts.length === 0 ? "All markets" : parts.join(" · ");
 }
 

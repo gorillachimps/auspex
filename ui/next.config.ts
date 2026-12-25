@@ -2,8 +2,8 @@ import type { NextConfig } from "next";
 
 // Headers shared by every non-embed route. frame-ancestors 'self' + the
 // legacy X-Frame-Options stop any third-party origin from iframing the app
-// to clickjack the wallet-signing surfaces (order submit, close-all, bridge
-// approve). nosniff/HSTS/Referrer-Policy are baseline hardening.
+// to clickjack the wallet-signing surfaces (order submit, close-all).
+// nosniff/HSTS/Referrer-Policy are baseline hardening.
 // object-src/base-uri close off plugin embedding and <base>-tag hijacking at
 // zero compatibility risk. A full default-src/script-src policy needs nonce
 // plumbing through Privy/WalletConnect and is deliberately not attempted here.

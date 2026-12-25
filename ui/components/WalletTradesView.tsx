@@ -1,14 +1,16 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { ExternalLink, Search, X } from "lucide-react";
+import { Search, X } from "lucide-react";
 import type { Trade } from "@/lib/walletPnl";
+import { useMarketLookup } from "@/lib/useMarketLookup";
 import { cn } from "@/lib/cn";
 import { fmtAgoUnix, fmtCents, fmtShares, fmtUSDCompact } from "@/lib/format";
 import { SortableTh } from "./ui/DataTable";
 import type { SortDir } from "./ui/DataTable";
 import { EmptyState } from "./ui/EmptyState";
 import { LoadingState } from "./ui/LoadingState";
+import { MarketLink } from "./MarketLink";
 import { MobileTradeList } from "./MobileTradeList";
 
 type Props = {
@@ -36,9 +38,8 @@ const fmtUSD = fmtUSDCompact;
 const fmtRelative = fmtAgoUnix;
 
 /**
- * Trade history for a tracked wallet, newest-first by default. Reuses the
- * trade shape from data-api `/trades?user=…`. Notional in USDC is
- * `size * price`.
+ * Trade history for a tracked wallet, newest-first by default. Notional in
+ * USDC is `size * price`.
  *
  * The search + side filter run client-side over whatever the parent
  * passes; the `limit` truncates AFTER filtering so a search isn't hidden
@@ -96,6 +97,11 @@ export function WalletTradesView({ trades, loading, error, limit }: Props) {
     });
   }, [trades, query, sideFilter, sortKey, sortDir]);
 
+  const all = filteredAndSorted ?? [];
+  const rows = limit ? all.slice(0, limit) : all;
+  const pages = useMarketLookup(rows.map((t) => t.asset));
+  const listed = (tokenId: string) => tokenId in pages;
+
   if (error) {
     return (
       <EmptyState
@@ -119,9 +125,7 @@ export function WalletTradesView({ trades, loading, error, limit }: Props) {
     );
   }
 
-  const all = filteredAndSorted ?? [];
   const filterActive = query.trim().length > 0 || sideFilter !== "all";
-  const rows = limit ? all.slice(0, limit) : all;
 
   return (
     <div>
@@ -198,7 +202,7 @@ export function WalletTradesView({ trades, loading, error, limit }: Props) {
         </section>
       ) : (
         <>
-        <MobileTradeList trades={rows} />
+        <MobileTradeList trades={rows} listed={listed} />
         <section className="hidden sm:block overflow-hidden rounded-md border border-border bg-surface/40">
           <table className="w-full text-[12px]">
             <thead className="bg-surface-2/40 text-[10px] uppercase tracking-wider text-muted-2">
@@ -219,21 +223,11 @@ export function WalletTradesView({ trades, loading, error, limit }: Props) {
                   className="border-t border-border/60 hover:bg-surface-2/30"
                 >
                   <td className="max-w-[320px] truncate px-3 py-2 text-foreground">
-                    {t.slug ? (
-                      <a
-                        href={`/markets/${t.slug}`}
-                        className="inline-flex items-center gap-1 hover:underline"
-                        title={t.title}
-                      >
-                        <span className="truncate">{t.title ?? "—"}</span>
-                        <ExternalLink
-                          className="h-3 w-3 shrink-0 text-muted-2"
-                          aria-hidden="true"
-                        />
-                      </a>
-                    ) : (
-                      <span className="truncate">{t.title ?? "—"}</span>
-                    )}
+                    <MarketLink
+                      slug={t.slug}
+                      title={t.title}
+                      listed={listed(t.asset)}
+                    />
                   </td>
                   <td className="px-2 py-2">
                     <span

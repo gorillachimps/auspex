@@ -25,22 +25,22 @@ const SLIDES: Slide[] = [
   {
     icon: <Sparkles className="h-5 w-5 text-accent" aria-hidden="true" />,
     title: "Welcome to Auspex",
-    body: "The screener that pros use to find sharp bets on Polymarket. No account, no signup — your wallet does all the heavy lifting.",
+    body: "A screener for Polymarket's crypto markets. You can look around without an account.",
   },
   {
     icon: <Search className="h-5 w-5 text-accent" aria-hidden="true" />,
-    title: "Browse 500+ live markets",
-    body: "Sort by volume, distance to YES, clarity, or any column. Star markets you want to follow, save filter combos as named views.",
+    title: "Compare the odds with the price",
+    body: "Many markets settle on a Binance price. The table shows that price live and how far it is from the level that decides the market. Click a column to sort, and star the markets you want to follow.",
   },
   {
     icon: <Wallet className="h-5 w-5 text-accent" aria-hidden="true" />,
-    title: "Connect to trade in one click",
-    body: "Hit Buy YES or Buy NO on any market — your wallet signs, the order rides straight to Polymarket. We never take custody, never take a cut.",
+    title: "Trade from the table",
+    body: "Connect the wallet you use on Polymarket and pick Yes or No. Your wallet signs every order, your money stays in your Polymarket account, and Auspex charges nothing.",
   },
   {
     icon: <Bell className="h-5 w-5 text-accent" aria-hidden="true" />,
     title: "Get notified on fills",
-    body: "Free browser notifications when your orders fill, plus an in-app inbox in the top nav. Markets resolved in your favor land there too.",
+    body: "While Auspex is open in a tab, it can notify you when an order fills or a market you hold settles. Turn it on with the bell at the top.",
   },
 ];
 

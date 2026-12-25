@@ -52,13 +52,13 @@ export default function Loading() {
                 <span className="w-6" />
                 <span className="w-6" />
                 <span className="flex-1">Market</span>
-                <span className="w-12">PM</span>
-                <span className="w-24">Source</span>
-                <span className="w-20">State</span>
-                <span className="w-32">Δ to trigger</span>
-                <span className="w-16">RC</span>
-                <span className="w-12">Days</span>
-                <span className="w-14">Δ24h</span>
+                <span className="w-12">Odds</span>
+                <span className="w-24">Settles by</span>
+                <span className="w-20">Right now</span>
+                <span className="w-32">Distance</span>
+                <span className="w-16">Flip score</span>
+                <span className="w-12">Closes in</span>
+                <span className="w-14">24h move</span>
                 <span className="w-16">Vol 24h</span>
                 <span className="w-20" />
               </div>

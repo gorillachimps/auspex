@@ -1,6 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { useQueryState, parseAsString, parseAsStringLiteral } from "nuqs";
 import type { SortingState } from "@tanstack/react-table";
 import { Activity, AlignJustify, BookmarkPlus, SlidersHorizontal, X } from "lucide-react";
@@ -10,21 +16,17 @@ import { MarketTable } from "./MarketTable";
 import { SearchBar } from "./SearchBar";
 import { TickerChips } from "./TickerChips";
 import { KeyboardShortcuts } from "./KeyboardShortcuts";
-import { OrderTicket } from "./OrderTicket";
-import { SUBTYPE_CHIPS } from "@/lib/families";
+import { chipFamily, familyMeta, SUBTYPE_CHIPS } from "@/lib/families";
 import { cn } from "@/lib/cn";
+import { listTotals, type ListTotals } from "@/lib/listTotals";
+import { distanceFromLine } from "@/lib/priceRule";
 import { useStarred } from "@/lib/useStarred";
 import { useDensity } from "@/lib/useDensity";
-import { useLiveMidMap } from "@/lib/useLiveMarket";
+import { useLiveOdds } from "@/lib/useLiveOdds";
+import { useMarketRows, type MarketQuery } from "@/lib/useMarketRows";
 import { useSavedFilters } from "@/lib/useSavedFilters";
-import type { Family, TableRow } from "@/lib/types";
-
-// Maximum number of YES tokens to live-subscribe to via the Polymarket WS.
-// Picked from the top of the *unfiltered* set by 24h volume so subscriptions
-// are stable across filter/sort interactions. Anything beyond this still
-// shows the 60s-snapshot mid — good enough for the long-tail markets the
-// user isn't actively watching.
-const LIVE_SUBSCRIBE_TOP_N = 50;
+import { useTypedQuery } from "@/lib/useTypedQuery";
+import type { TableRow } from "@/lib/types";
 
 const FAMILY_VALUES = SUBTYPE_CHIPS.map((c) => c.family);
 const familyParser = parseAsStringLiteral(FAMILY_VALUES).withDefault("all");
@@ -33,13 +35,30 @@ const familyParser = parseAsStringLiteral(FAMILY_VALUES).withDefault("all");
 // today's daily/weekly strikes underneath month-out lifetime-volume
 // leaders. Click the "24h volume" header once to swap back.
 const sortParser = parseAsString.withDefault("days:asc");
-const searchParser = parseAsString.withDefault("");
+const searchParsers = { q: parseAsString };
 const tickerParser = parseAsString.withDefault("");
 const starredParser = parseAsStringLiteral(["1"] as const);
 const liveParser = parseAsStringLiteral(["1"] as const);
+const numberParsers = {
+  minVol: parseAsString,
+  minDepth: parseAsString,
+  maxDist: parseAsString,
+  minRc: parseAsString,
+};
+const NO_NUMBERS = { minVol: "", minDepth: "", maxDist: "", minRc: "" };
+
+// A search also asks the server for matches outside the loaded list, once the
+// text is this long and hasn't changed for this time.
+const SEARCH_MIN_CHARS = 3;
+const SEARCH_PAUSE_MS = 400;
 
 type Props = {
+  /** The most traded markets. */
   rows: TableRow[];
+  /** `rows` is only the first part of the list; the rest is loading. */
+  loading: boolean;
+  /** Numbers for the filter buttons until the whole list is here. */
+  initialTotals: ListTotals;
 };
 
 const DEFAULT_SORT = "days:asc";
@@ -50,10 +69,10 @@ const DEFAULT_SORT = "days:asc";
 // adding any new query surface. `live` arms the existing "Live only" toggle.
 const QUICK_SCREENS: { label: string; sort: string; live?: boolean; hint: string }[] = [
   { label: "Closing soon", sort: "days:asc", hint: "Ending soonest first — short-dated bets" },
-  { label: "Near trigger", sort: "delta:asc", live: true, hint: "Closest to crossing their resolution line" },
+  { label: "Near the line", sort: "delta:asc", live: true, hint: "Price closest to the level that decides the market" },
   { label: "Biggest movers", sort: "delta24h:desc", hint: "Largest 24h odds shifts" },
   { label: "Deepest books", sort: "depth:desc", hint: "Most order-book liquidity to size into" },
-  { label: "High clarity", sort: "rc:desc", live: true, hint: "Cleanest resolution path (Clarity score)" },
+  { label: "Could flip soon", sort: "rc:desc", live: true, hint: "Price near its line, end date close, high volume" },
   { label: "Most traded", sort: "volume24h:desc", hint: "Busiest markets by 24h volume" },
   { label: "Most competitive", sort: "competitive", hint: "Closest to a 50/50 coin-flip" },
 ];
@@ -64,7 +83,7 @@ const FILTER_FIELDS = [
   { key: "minVol", label: "Min 24h vol ($)", ph: "e.g. 5000" },
   { key: "minDepth", label: "Min depth ($)", ph: "e.g. 1000" },
   { key: "maxDist", label: "Max distance (%)", ph: "e.g. 5" },
-  { key: "minRc", label: "Min clarity", ph: "0–100" },
+  { key: "minRc", label: "Min flip score", ph: "0–100" },
 ] as const;
 
 function parseSort(s: string): SortingState {
@@ -84,10 +103,10 @@ function serializeSort(sorting: SortingState): string | null {
   return v === DEFAULT_SORT ? null : v;
 }
 
-export function Screener({ rows }: Props) {
+export function Screener({ rows: topRows, loading, initialTotals }: Props) {
   const [active, setActive] = useQueryState("subtype", familyParser);
   const [sortParam, setSortParam] = useQueryState("sort", sortParser);
-  const [search, setSearch] = useQueryState("q", searchParser);
+  const [{ q: search }, setSearch] = useTypedQuery(searchParsers);
   const [ticker, setTicker] = useQueryState("ticker", tickerParser);
   const [starredFlag, setStarredFlag] = useQueryState("starred", starredParser);
   const [liveFlag, setLiveFlag] = useQueryState("live", liveParser);
@@ -98,12 +117,7 @@ export function Screener({ rows }: Props) {
   const isLiveOn = liveFlag === "1";
 
   const [showFilters, setShowFilters] = useState(false);
-  const [numFilters, setNumFilters] = useState({
-    minVol: "",
-    minDepth: "",
-    maxDist: "",
-    minRc: "",
-  });
+  const [numFilters, setNumFilters] = useTypedQuery(numberParsers);
   const nf = useMemo(
     () => ({
       minVol: parseFloat(numFilters.minVol),
@@ -115,31 +129,28 @@ export function Screener({ rows }: Props) {
   );
   const numFilterCount = Object.values(numFilters).filter((v) => v.trim() !== "").length;
 
-  const liveCount = useMemo(
-    () => rows.filter((r) => r.liveState === "live").length,
-    [rows],
-  );
+  // Filtering lags behind the search box when the browser is busy, so typing
+  // stays smooth.
+  const text = useDeferredValue(search).trim().toLowerCase();
+  const settledText = useSettled(text, SEARCH_PAUSE_MS);
 
-  // Subscribe to live mids for the top-volume YES tokens; merge them into
-  // each row's `impliedYes` field. The downstream MarketTable / MobileList
-  // stay oblivious — they see a regular TableRow with possibly-live values.
-  const topTokenIds = useMemo(() => {
-    return [...rows]
-      .filter((r): r is TableRow & { tokenYes: string } => Boolean(r.tokenYes))
-      .sort((a, b) => (b.volume24h ?? 0) - (a.volume24h ?? 0))
-      .slice(0, LIVE_SUBSCRIBE_TOP_N)
-      .map((r) => r.tokenYes);
-  }, [rows]);
-  const liveMids = useLiveMidMap(topTokenIds);
-  const rowsWithLive = useMemo(() => {
-    if (liveMids.size === 0) return rows;
-    return rows.map((r) => {
-      if (!r.tokenYes) return r;
-      const mid = liveMids.get(r.tokenYes);
-      if (mid == null) return r;
-      return { ...r, impliedYes: mid };
-    });
-  }, [rows, liveMids]);
+  // The loaded list holds only the most traded markets. A search or the
+  // Starred filter can match others, so those are asked for by name or id.
+  const query = useMemo((): MarketQuery | null => {
+    if (settledText.length >= SEARCH_MIN_CHARS) return { text: settledText };
+    if (isStarredOn && starred.size > 0) return { ids: [...starred] };
+    return null;
+  }, [settledText, isStarredOn, starred]);
+  const extra = useMarketRows(query);
+  const allRows = useMemo(() => {
+    if (!extra.data) return topRows;
+    const known = new Set(topRows.map((r) => r.id));
+    return [...topRows, ...extra.data.filter((r) => !known.has(r.id))];
+  }, [topRows, extra.data]);
+
+  const withOdds = useLiveOdds(allRows);
+  // Markets that Polymarket has closed since the last data refresh.
+  const rows = useMemo(() => withOdds.filter((r) => !r.closed), [withOdds]);
 
   // "competitive" is an alternate sort that isn't a table column (closeness to
   // 50/50). In that mode we pre-sort the rows ourselves and hand the table an
@@ -155,67 +166,29 @@ export function Screener({ rows }: Props) {
     setSortParam(serializeSort(next), { shallow: true });
   };
 
-  // When the marquee asks to focus a market, make sure no filter is hiding it.
-  useEffect(() => {
-    function onFocus(ev: Event) {
-      const id = (ev as CustomEvent<string>).detail;
-      const target = rowsWithLive.find((r) => r.id === id);
-      if (!target) return;
-      if (active !== "all" && target.family !== active) {
-        setActive(null, { shallow: true });
-      }
-      if (search) setSearch(null, { shallow: true });
-      if (ticker && target.symbol !== ticker) setTicker(null, { shallow: true });
-      if (isStarredOn && !starred.has(id)) setStarredFlag(null, { shallow: true });
-      if (isLiveOn && target.liveState !== "live") setLiveFlag(null, { shallow: true });
-    }
-    window.addEventListener("auspex:focus-market", onFocus);
-    return () => window.removeEventListener("auspex:focus-market", onFocus);
-  }, [rowsWithLive, active, search, ticker, isStarredOn, starred, isLiveOn, setActive, setSearch, setTicker, setStarredFlag, setLiveFlag]);
-
-  const counts = useMemo(() => {
-    const c: Partial<Record<Family | "all", number>> = { all: rowsWithLive.length };
-    for (const r of rowsWithLive) {
-      c[r.family] = (c[r.family] ?? 0) + 1;
-    }
-    return c;
-  }, [rowsWithLive]);
-
-  // Discover available tickers from binance_price markets so the chip row reflects
-  // what actually exists rather than a hardcoded list.
-  const tickerOptions = useMemo(() => {
-    const tally = new Map<string, number>();
-    for (const r of rowsWithLive) {
-      if (r.family !== "binance_price") continue;
-      const t = r.symbol;
-      if (!t) continue;
-      tally.set(t, (tally.get(t) ?? 0) + 1);
-    }
-    return [...tally.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 10)
-      .map(([t, n]) => ({ ticker: t, count: n }));
-  }, [rowsWithLive]);
+  const totals = useMemo(
+    () => (loading ? initialTotals : listTotals(rows)),
+    [loading, initialTotals, rows],
+  );
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return rowsWithLive.filter((r) => {
-      if (active !== "all" && r.family !== active) return false;
+    return rows.filter((r) => {
+      if (active !== "all" && chipFamily(r.family) !== active) return false;
       if (ticker && r.symbol !== ticker) return false;
       if (isStarredOn && !starred.has(r.id)) return false;
       if (isLiveOn && r.liveState !== "live") return false;
-      if (q && !r.question.toLowerCase().includes(q)) return false;
+      if (text && !r.question.toLowerCase().includes(text)) return false;
       // Numeric range filters (blank input parses to NaN = inactive).
       if (!Number.isNaN(nf.minVol) && r.volume24h < nf.minVol) return false;
       if (!Number.isNaN(nf.minDepth) && (r.liquidity ?? 0) < nf.minDepth) return false;
       if (!Number.isNaN(nf.maxDist)) {
-        if (r.liveState !== "live" || r.distancePct == null) return false;
-        if (Math.abs(r.distancePct * 100) > nf.maxDist) return false;
+        const distance = distanceFromLine(r);
+        if (distance == null || distance * 100 > nf.maxDist) return false;
       }
       if (!Number.isNaN(nf.minRc) && (r.rc ?? -1) < nf.minRc) return false;
       return true;
     });
-  }, [rowsWithLive, active, ticker, isStarredOn, starred, isLiveOn, search, nf]);
+  }, [rows, active, ticker, isStarredOn, starred, isLiveOn, text, nf]);
 
   // Apply the "competitive" (closeness-to-50/50) pre-sort when active; markets
   // with no implied price sink to the bottom.
@@ -228,7 +201,9 @@ export function Screener({ rows }: Props) {
     return [...filtered].sort((a, b) => dist(a) - dist(b));
   }, [filtered, isCompetitive]);
 
-  const showTickerRow = (active === "all" || active === "binance_price") && tickerOptions.length > 0;
+  const showTickerRow =
+    (active === "all" || active === "binance_price") &&
+    totals.tickers.length > 0;
 
   const filtersActive =
     active !== "all" ||
@@ -238,27 +213,11 @@ export function Screener({ rows }: Props) {
     numFilterCount > 0 ||
     search.trim() !== "";
 
-  const [ticket, setTicket] = useState<{
-    market: TableRow;
-    outcome: "yes" | "no";
-  } | null>(null);
-
-  useEffect(() => {
-    function onOpen(ev: Event) {
-      const detail = (ev as CustomEvent<{ id: string; outcome: "yes" | "no" }>).detail;
-      const market = rowsWithLive.find((r) => r.id === detail.id);
-      if (!market) return;
-      setTicket({ market, outcome: detail.outcome });
-    }
-    window.addEventListener("auspex:open-ticket", onOpen);
-    return () => window.removeEventListener("auspex:open-ticket", onOpen);
-  }, [rowsWithLive]);
-
   const { save: saveFilter } = useSavedFilters();
 
   function onSaveView() {
     const suggested = [
-      active !== "all" ? active : null,
+      active !== "all" ? familyMeta(active).label : null,
       ticker || null,
       search.trim() ? `"${search.trim()}"` : null,
       isStarredOn ? "starred" : null,
@@ -279,6 +238,7 @@ export function Screener({ rows }: Props) {
       starred: isStarredOn,
       live: isLiveOn,
       sort: sortParam === DEFAULT_SORT ? null : sortParam,
+      numbers: numFilters,
     });
     toast.success(`Saved "${name.trim()}" to your watchlists.`);
   }
@@ -298,9 +258,19 @@ export function Screener({ rows }: Props) {
     setTicker(null, { shallow: true });
     setStarredFlag(null, { shallow: true });
     setLiveFlag(null, { shallow: true });
-    setSearch(null, { shallow: true });
-    setNumFilters({ minVol: "", minDepth: "", maxDist: "", minRc: "" });
-  }, [setActive, setTicker, setStarredFlag, setLiveFlag, setSearch]);
+    setSearch({ q: "" });
+    setNumFilters(NO_NUMBERS);
+  }, [setActive, setTicker, setStarredFlag, setLiveFlag, setSearch, setNumFilters]);
+
+  // The movers bar can ask for a market that a filter hides.
+  useEffect(() => {
+    function onFocus(ev: Event) {
+      const id = (ev as CustomEvent<string>).detail;
+      if (!filtered.some((r) => r.id === id)) resetAll();
+    }
+    window.addEventListener("auspex:focus-market", onFocus);
+    return () => window.removeEventListener("auspex:focus-market", onFocus);
+  }, [filtered, resetAll]);
 
   return (
     <section className="border-t border-border">
@@ -308,10 +278,7 @@ export function Screener({ rows }: Props) {
       <div className="mx-auto max-w-[1480px]">
         <div className="flex flex-col gap-3 px-4 py-3">
           <div className="flex flex-wrap items-center gap-3">
-            <SearchBar
-              value={search}
-              onChange={(v) => setSearch(v ? v : null, { shallow: true })}
-            />
+            <SearchBar value={search} onChange={(q) => setSearch({ q })} />
             {filtersActive ? (
               <>
                 <button
@@ -339,7 +306,7 @@ export function Screener({ rows }: Props) {
                 onClick={() => setShowFilters((s) => !s)}
                 aria-pressed={numFilterCount > 0}
                 aria-expanded={showFilters}
-                title="Filter by volume, depth, distance, clarity"
+                title="Filter by volume, depth, distance, flip score"
                 className={
                   numFilterCount > 0
                     ? "inline-flex items-center gap-1.5 rounded-full bg-accent/15 px-2.5 py-1 text-[12px] font-medium text-accent ring-1 ring-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
@@ -357,10 +324,10 @@ export function Screener({ rows }: Props) {
                 onClick={() => setDensity(density === "compact" ? "default" : "compact")}
                 className={
                   density === "compact"
-                    ? "inline-flex items-center gap-1.5 rounded-full bg-accent/15 px-2.5 py-1 text-[12px] font-medium text-accent ring-1 ring-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                    : "inline-flex items-center gap-1.5 rounded-full bg-zinc-700/40 px-2.5 py-1 text-[12px] font-medium text-zinc-200 ring-1 ring-zinc-500/40 hover:brightness-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    ? "hidden items-center gap-1.5 rounded-full md:inline-flex bg-accent/15 px-2.5 py-1 text-[12px] font-medium text-accent ring-1 ring-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    : "hidden items-center gap-1.5 rounded-full md:inline-flex bg-zinc-700/40 px-2.5 py-1 text-[12px] font-medium text-zinc-200 ring-1 ring-zinc-500/40 hover:brightness-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 }
-                title="Compact row density — fit more rows on screen"
+                title="Smaller rows, so more markets fit on the screen"
                 aria-pressed={density === "compact"}
               >
                 <AlignJustify className="h-3 w-3" aria-hidden="true" />
@@ -374,7 +341,7 @@ export function Screener({ rows }: Props) {
                     ? "inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-1 text-[12px] font-medium text-emerald-200 ring-1 ring-emerald-400/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"
                     : "inline-flex items-center gap-1.5 rounded-full bg-zinc-700/40 px-2.5 py-1 text-[12px] font-medium text-zinc-200 ring-1 ring-zinc-500/40 hover:brightness-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300"
                 }
-                title="Only markets with a machine-readable trigger we can score"
+                title="Only markets that settle on a price we can follow live"
                 aria-pressed={isLiveOn}
               >
                 <Activity
@@ -384,7 +351,7 @@ export function Screener({ rows }: Props) {
                   aria-hidden="true"
                 />
                 Live only
-                <span className="tabular text-[10px] opacity-70">{liveCount}</span>
+                <span className="tabular text-[10px] opacity-70">{totals.live}</span>
               </button>
               <button
                 type="button"
@@ -435,11 +402,11 @@ export function Screener({ rows }: Props) {
             onChange={(next) =>
               setActive(next === "all" ? null : next, { shallow: true })
             }
-            counts={counts}
+            counts={totals.families}
           />
           {showTickerRow ? (
             <TickerChips
-              options={tickerOptions}
+              options={totals.tickers}
               active={ticker}
               onChange={(next) => setTicker(next || null, { shallow: true })}
             />
@@ -459,7 +426,7 @@ export function Screener({ rows }: Props) {
                       value={numFilters[f.key]}
                       placeholder={f.ph}
                       onChange={(e) =>
-                        setNumFilters((s) => ({ ...s, [f.key]: e.target.value }))
+                        setNumFilters({ [f.key]: e.target.value })
                       }
                       className="w-full rounded-md border border-border bg-background px-2 py-1 text-[12px] tabular text-foreground placeholder:text-muted-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                     />
@@ -470,9 +437,7 @@ export function Screener({ rows }: Props) {
                 <div className="mt-2 flex justify-end">
                   <button
                     type="button"
-                    onClick={() =>
-                      setNumFilters({ minVol: "", minDepth: "", maxDist: "", minRc: "" })
-                    }
+                    onClick={() => setNumFilters(NO_NUMBERS)}
                     className="text-[11px] text-muted hover:text-foreground"
                   >
                     Clear filters
@@ -488,14 +453,19 @@ export function Screener({ rows }: Props) {
           onSortingChange={setSorting}
           onClearFilters={filtersActive ? resetAll : undefined}
           density={density}
+          loading={loading || (query !== null && extra.loading) || text !== settledText}
         />
       </div>
-      <OrderTicket
-        open={ticket !== null}
-        market={ticket?.market ?? null}
-        initialOutcome={ticket?.outcome ?? "yes"}
-        onClose={() => setTicket(null)}
-      />
     </section>
   );
+}
+
+/** A value once it has stayed the same for `ms`. */
+function useSettled(value: string, ms: number): string {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const id = setTimeout(() => setSettled(value), ms);
+    return () => clearTimeout(id);
+  }, [value, ms]);
+  return settled;
 }

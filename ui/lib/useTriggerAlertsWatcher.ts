@@ -4,6 +4,7 @@ import { useEffect, useMemo } from "react";
 import { usePolledResource } from "./usePolledResource";
 import { useTriggerAlerts } from "./useTriggerAlerts";
 import { addNotification } from "./useNotifications";
+import { distanceFromLine, lineText } from "./priceRule";
 import type { TableRow } from "./types";
 
 const MARKETS_URL = "/api/markets";
@@ -45,11 +46,9 @@ function fireBrowserNotification(title: string, body: string, slug: string) {
 }
 
 /**
- * Trigger Radar watcher. For every armed alert, polls the markets projection
- * and fires when the market's distance-to-trigger enters the alert band
- * (≤ thresholdPct) or the market actually triggers. Distance-to-trigger is
- * the one signal no competitor computes — it's our differentiator, so this is
- * the flagship retention hook.
+ * Watches the markets with an alert and reports when the live price comes
+ * within the chosen distance of the market's line, or reaches a level that
+ * decides the market.
  *
  * Edge-triggered: each (market, kind) fires once. The "near" edge re-arms when
  * the market moves back out of the band, so a market that approaches, retreats,
@@ -118,8 +117,8 @@ export function useTriggerAlertsWatcher() {
       const row = byId.get(alert.marketId);
       if (!row || row.liveState !== "live") continue;
 
-      const distPct =
-        row.distancePct == null ? null : Math.abs(row.distancePct * 100);
+      const distance = distanceFromLine(row);
+      const distPct = distance == null ? null : distance * 100;
       const triggered = row.alreadyTriggered === true;
       const near = distPct != null && distPct <= alert.thresholdPct;
 
@@ -129,32 +128,31 @@ export function useTriggerAlertsWatcher() {
       if (triggered && !fired.has(hitKey)) {
         fired.add(hitKey);
         changed = true;
+        const title = `✓ Level reached: ${row.question}`;
+        const body = `The price reached ${lineText(row)}, which settles this market as Yes.`;
         addNotification({
           id: `trigger:${alert.marketId}:hit`,
           kind: "info",
-          title: `✓ Triggered: ${row.question}`,
-          body: "This market just crossed its resolution threshold.",
-          url: `/markets/${alert.slug}`,
-          ts: Date.now(),
-        });
-        fireBrowserNotification(
-          `✓ Triggered: ${row.question}`,
-          "This market just crossed its resolution threshold.",
-          alert.slug,
-        );
-      } else if (!triggered && near && !fired.has(nearKey)) {
-        fired.add(nearKey);
-        changed = true;
-        const body = `Now ${distPct!.toFixed(1)}% from triggering (alert set at ≤${alert.thresholdPct}%).`;
-        addNotification({
-          id: `trigger:${alert.marketId}:near`,
-          kind: "info",
-          title: `Near trigger: ${row.question}`,
+          title,
           body,
           url: `/markets/${alert.slug}`,
           ts: Date.now(),
         });
-        fireBrowserNotification(`Near trigger: ${row.question}`, body, alert.slug);
+        fireBrowserNotification(title, body, alert.slug);
+      } else if (!triggered && near && !fired.has(nearKey)) {
+        fired.add(nearKey);
+        changed = true;
+        const title = `Price near the line: ${row.question}`;
+        const body = `The price is ${distPct!.toFixed(1)}% from ${lineText(row)}. You asked to hear at ${alert.thresholdPct}%.`;
+        addNotification({
+          id: `trigger:${alert.marketId}:near`,
+          kind: "info",
+          title,
+          body,
+          url: `/markets/${alert.slug}`,
+          ts: Date.now(),
+        });
+        fireBrowserNotification(title, body, alert.slug);
       } else if (!triggered && !near && fired.has(nearKey)) {
         // Moved back out of the band — re-arm the "near" edge.
         fired.delete(nearKey);

@@ -1,10 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { HomeIntro } from "./HomeIntro";
 import { MarqueeBar } from "./MarqueeBar";
 import { Screener } from "./Screener";
 import { SnapshotMeta } from "./SnapshotMeta";
 import { WhaleFeedStream } from "./WhaleFeedStream";
+import { fmtUSDCompact } from "@/lib/format";
+import { listTotals, type ListTotals } from "@/lib/listTotals";
 import type { TableRow } from "@/lib/types";
 
 const REFRESH_MS = 60_000;
@@ -12,34 +15,24 @@ const MAX_ROWS = 500;
 const FETCH_URL = `/api/markets?limit=${MAX_ROWS}`;
 
 type Props = {
+  /** The first rows of the list. The page itself is up to 30 minutes old, so
+   *  the full, current list is always fetched right away. */
   initialRows: TableRow[];
+  /** Numbers for the whole list, shown until it arrives. */
+  initialTotals: ListTotals;
   initialSnapshotAt: string;
-  /** Epoch ms when the server rendered initialRows. The home page is an ISR
-   *  copy up to 30 minutes old, so a stale copy is refreshed on mount. */
-  renderedAt?: number;
-  liveCount: number;
-  totalVolume24h: number;
 };
-
-const compact24h = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  notation: "compact",
-  maximumFractionDigits: 1,
-});
 
 export function HomeShell({
   initialRows,
+  initialTotals,
   initialSnapshotAt,
-  renderedAt,
-  liveCount: initialLiveCount,
-  totalVolume24h: initialTotalVolume24h,
 }: Props) {
   const [rows, setRows] = useState(initialRows);
+  const [totals, setTotals] = useState(initialTotals);
   const [snapshotAt, setSnapshotAt] = useState(initialSnapshotAt);
-  const [liveCount, setLiveCount] = useState(initialLiveCount);
-  const [totalVolume24h, setTotalVolume24h] = useState(initialTotalVolume24h);
-  const [refreshing, setRefreshing] = useState(false);
+  const [pricesAt, setPricesAt] = useState<string | null>(null);
+  const [complete, setComplete] = useState(false);
   const inFlightRef = useRef(false);
 
   useEffect(() => {
@@ -48,35 +41,29 @@ export function HomeShell({
 
     async function refresh() {
       if (cancelled || inFlightRef.current) return;
-      if (typeof document !== "undefined" && document.hidden) {
+      if (timeoutId) clearTimeout(timeoutId);
+      if (document.hidden) {
         scheduleNext();
         return;
       }
       inFlightRef.current = true;
-      setRefreshing(true);
       try {
         const res = await fetch(FETCH_URL, { cache: "no-store" });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data: {
-          generatedAt: string;
           snapshotAt?: string;
+          pricesAt?: string | null;
           markets: TableRow[];
         } = await res.json();
         if (cancelled || !Array.isArray(data.markets)) return;
         setRows(data.markets);
-        // Use the authoritative source-snapshot time, NOT this response's build
-        // time (generatedAt) — otherwise a 10h-old market list reads "just now".
+        setTotals(listTotals(data.markets));
+        setPricesAt(data.pricesAt ?? null);
         if (data.snapshotAt) setSnapshotAt(data.snapshotAt);
-        setLiveCount(
-          data.markets.filter((r) => r.liveState === "live").length,
-        );
-        setTotalVolume24h(
-          data.markets.reduce((s, r) => s + (r.volume24h ?? 0), 0),
-        );
+        setComplete(true);
       } catch {
-        // network glitch — leave the previous snapshot in place
+        // Network glitch: keep the rows there are and try again in a minute.
       } finally {
-        if (!cancelled) setRefreshing(false);
         inFlightRef.current = false;
         scheduleNext();
       }
@@ -84,6 +71,7 @@ export function HomeShell({
 
     function scheduleNext() {
       if (cancelled) return;
+      if (timeoutId) clearTimeout(timeoutId);
       timeoutId = setTimeout(refresh, REFRESH_MS);
     }
 
@@ -91,13 +79,7 @@ export function HomeShell({
       if (!document.hidden) refresh();
     }
 
-    // Refetch at once when the server copy is older than one refresh interval,
-    // so a 30-minute-old ISR render doesn't show old prices for a minute.
-    if (renderedAt !== undefined && Date.now() - renderedAt > REFRESH_MS) {
-      refresh();
-    } else {
-      scheduleNext();
-    }
+    refresh();
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       cancelled = true;
@@ -114,44 +96,23 @@ export function HomeShell({
         <div className="mx-auto max-w-[1480px] px-4 pt-6 pb-2">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
             <div>
-              <h1 className="text-xl font-semibold tracking-tight">
-                Crypto bets, sorted by signal.
-              </h1>
-              <p className="mt-1 max-w-2xl text-sm text-muted">
-                For every market, we check the live data it settles on —
-                Binance prices, token launches, treasury balances — and show
-                how close it is to flipping YES. Click any column to sort:
-                which markets are closest to triggering, which close soonest,
-                which have the most action.
-              </p>
-              <div
-                className="mt-2 flex items-center gap-2"
-                aria-live="polite"
-                aria-atomic="true"
-              >
-                <SnapshotMeta snapshotAt={snapshotAt} />
-                {refreshing ? (
-                  <span
-                    className="inline-flex items-center gap-1 rounded-full bg-accent/10 px-2 py-0.5 text-[11px] text-accent ring-1 ring-accent/30"
-                    role="status"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className="h-1.5 w-1.5 rounded-full bg-accent motion-safe:animate-pulse"
-                    />
-                    refreshing…
-                  </span>
-                ) : null}
+              <HomeIntro />
+              <div className="mt-2">
+                <SnapshotMeta snapshotAt={snapshotAt} pricesAt={pricesAt} />
               </div>
             </div>
             <div className="flex items-center gap-4 text-xs text-muted tabular">
-              <Stat label="Markets shown" value={rows.length.toLocaleString()} />
-              <Stat label="Live state" value={liveCount.toLocaleString()} />
-              <Stat label="Vol 24h" value={compact24h.format(totalVolume24h)} />
+              <Stat label="Markets shown" value={(totals.families.all ?? 0).toLocaleString()} />
+              <Stat label="With live price" value={totals.live.toLocaleString()} />
+              <Stat label="Vol 24h" value={fmtUSDCompact(totals.volume24h)} />
             </div>
           </div>
         </div>
-        <Screener rows={rows} />
+        <Screener
+          rows={rows}
+          loading={!complete}
+          initialTotals={initialTotals}
+        />
       </main>
     </>
   );

@@ -21,15 +21,16 @@ import {
   toScreenerUrl,
   useSavedFilters,
 } from "@/lib/useSavedFilters";
-import type { TableRow } from "@/lib/types";
+import { useLiveOdds } from "@/lib/useLiveOdds";
+import { useMarketRows } from "@/lib/useMarketRows";
 import { EmptyState } from "./ui/EmptyState";
-
-type Props = { rows: TableRow[] };
 
 // Cap on how many IDs we'll accept in a single share URL. Polymarket
 // market IDs are short numeric strings (~6-8 chars), so 100 IDs comfortably
 // fits in a normal URL. Anything bigger is probably a copy-paste accident.
 const MAX_SHARE_IDS = 100;
+
+const NO_ROWS: never[] = [];
 
 function parseShareIds(raw: string | null): string[] {
   if (!raw) return [];
@@ -40,7 +41,7 @@ function parseShareIds(raw: string | null): string[] {
     .slice(0, MAX_SHARE_IDS);
 }
 
-export function WatchlistsView({ rows }: Props) {
+export function WatchlistsView() {
   const { starred, mergeStarred } = useStarred();
   const { items: savedViews, remove: removeView } = useSavedFilters();
   const searchParams = useSearchParams();
@@ -62,6 +63,15 @@ export function WatchlistsView({ rows }: Props) {
   );
   const showImportBanner =
     !importDismissed && incomingIds.length > 0 && newIncoming.length > 0;
+
+  const wantedIds = useMemo(
+    () => [...new Set([...starred, ...(showImportBanner ? newIncoming : [])])],
+    [starred, newIncoming, showImportBanner],
+  );
+  const markets = useMarketRows(
+    wantedIds.length > 0 ? { ids: wantedIds } : null,
+  );
+  const rows = useLiveOdds(markets.data ?? NO_ROWS);
 
   // Map incoming IDs to their market questions when available, so the import
   // banner gives the user a peek at what they'd be adding.
@@ -292,11 +302,27 @@ export function WatchlistsView({ rows }: Props) {
               {shareCta}
             </div>
             <div className="mt-4">
-              <EmptyState
-                compact
-                title="None of your starred markets are in the current snapshot"
-                body={`You have ${starred.size.toLocaleString()} starred markets, but none of them are in the current top-500 server snapshot. They may have closed or dropped in volume — check Polymarket directly to confirm.`}
-              />
+              {markets.data ? (
+                <EmptyState
+                  compact
+                  title="Your starred markets have all closed"
+                  body="Closed markets leave this list. Star others in the screener to follow them here."
+                />
+              ) : (
+                <EmptyState
+                  compact
+                  title={
+                    markets.error
+                      ? "Couldn't load your starred markets"
+                      : "Loading your starred markets…"
+                  }
+                  body={
+                    markets.error
+                      ? "Trying again every minute. Your stars are safe in this browser."
+                      : ""
+                  }
+                />
+              )}
             </div>
           </>
         ) : null}
@@ -315,7 +341,10 @@ export function WatchlistsView({ rows }: Props) {
         {shareCta}
       </div>
       <div className="mt-2 text-[11px] text-muted-2">
-        {watch.length} shown · {starred.size.toLocaleString()} starred
+        {watch.length} shown
+        {watch.length < starred.size
+          ? ` · ${(starred.size - watch.length).toLocaleString()} closed and no longer listed`
+          : ""}
       </div>
       <MarketTable rows={watch} sorting={sorting} onSortingChange={setSorting} />
     </>

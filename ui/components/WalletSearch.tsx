@@ -29,7 +29,7 @@ export function WalletSearch() {
       const resolved = await resolveWallet(trimmed);
       if (!resolved) {
         setError(
-          "Couldn't recognise that as a Polygon address or ENS name. Try `0x…` or `name.eth`.",
+          "That isn't an address or an ENS name we can read. Try 0x… or name.eth.",
         );
         return;
       }
@@ -63,6 +63,7 @@ export function WalletSearch() {
               setError(null);
             }}
             placeholder="0xabc… or name.eth"
+            aria-label="Wallet address or ENS name"
             spellCheck={false}
             autoComplete="off"
             disabled={busy}
@@ -93,7 +94,8 @@ export function WalletSearch() {
         </p>
       ) : (
         <p className="mt-1.5 text-[11px] text-muted-2">
-          EOAs auto-resolve to their Polymarket account. ENS names supported.
+          Paste a wallet and Auspex finds its Polymarket account. ENS names
+          work too.
         </p>
       )}
     </form>

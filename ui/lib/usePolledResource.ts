@@ -42,6 +42,9 @@ export function usePolledResource<T>(
     keepPreviousOnError?: boolean;
     /** Window event names that should trigger an immediate refetch. */
     refreshOn?: string[];
+    /** Skip polls while the tab is in the background, and load once when it
+     *  comes back. */
+    pauseWhenHidden?: boolean;
   },
 ): PolledResource<T> {
   const {
@@ -50,6 +53,7 @@ export function usePolledResource<T>(
     deps = [],
     keepPreviousOnError = true,
     refreshOn,
+    pauseWhenHidden = false,
   } = opts;
 
   const [state, setState] = useState<{
@@ -78,7 +82,13 @@ export function usePolledResource<T>(
     let timer: ReturnType<typeof setTimeout> | null = null;
     const isCancelled = () => cancelled;
 
+    let skipped = false;
+
     async function load() {
+      if (pauseWhenHidden && document.hidden) {
+        skipped = true;
+        return;
+      }
       setState((s) => ({ ...s, loading: true, error: null }));
       try {
         const data = await fetcherRef.current(isCancelled);
@@ -105,21 +115,26 @@ export function usePolledResource<T>(
       load();
     }
 
+    function onVisible() {
+      if (skipped && !document.hidden) {
+        skipped = false;
+        load();
+      }
+    }
+
     load();
     const events = refreshKey ? refreshKey.split(",").filter(Boolean) : [];
-    if (typeof window !== "undefined") {
-      for (const ev of events) window.addEventListener(ev, onRefreshEvent);
-    }
+    for (const ev of events) window.addEventListener(ev, onRefreshEvent);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
-      if (typeof window !== "undefined") {
-        for (const ev of events) window.removeEventListener(ev, onRefreshEvent);
-      }
+      for (const ev of events) window.removeEventListener(ev, onRefreshEvent);
+      document.removeEventListener("visibilitychange", onVisible);
     };
     // fetcher is intentionally read via ref, not a dep.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, intervalMs, refreshNonce, refreshKey, ...deps]);
+  }, [enabled, intervalMs, refreshNonce, refreshKey, pauseWhenHidden, ...deps]);
 
   return { ...state, refresh };
 }

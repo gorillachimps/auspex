@@ -3,9 +3,10 @@
 import { useEffect, useState, useMemo } from "react";
 import { Loader2, RefreshCw, ExternalLink } from "lucide-react";
 import { BUILDER_CODE, CLOB_HOST } from "@/lib/polymarket";
-import { useMarketLookup } from "@/lib/useMarketLookup";
+import { useMarketNames } from "@/lib/useMarketNames";
 import { cn } from "@/lib/cn";
 import { fmtAgoUnix, fmtUSD, fmtUSDCompact } from "@/lib/format";
+import { MarketLink } from "./MarketLink";
 import { EmptyState } from "./ui/EmptyState";
 import { LoadingState } from "./ui/LoadingState";
 
@@ -163,7 +164,7 @@ export function BuilderStatsView() {
   // Pre-fetch market metadata for the top-assets leaderboard so we can show
   // the human-readable market question, not just an asset ID.
   const topAssetTokenIds = summary?.topAssets.map(([id]) => id) ?? [];
-  const topAssetLookup = useMarketLookup(topAssetTokenIds);
+  const topAssetLookup = useMarketNames(topAssetTokenIds);
 
   if (state.trades == null && state.loading) {
     return (
@@ -223,7 +224,7 @@ export function BuilderStatsView() {
             />
             <span className="text-border-strong" aria-hidden="true">·</span>
             <Stat
-              label="Unique builders"
+              label="Traders"
               value={summary.traders.size.toLocaleString()}
             />
             <span className="text-border-strong" aria-hidden="true">·</span>
@@ -253,9 +254,9 @@ export function BuilderStatsView() {
       {summary && (summary.topAssets.length > 0 || summary.topTraders.length > 0) ? (
         <div className="mb-4 grid gap-3 lg:grid-cols-2">
           {summary.topAssets.length > 0 ? (
-            <section className="rounded-md border border-border bg-surface/40 p-4">
+            <section className="min-w-0 rounded-md border border-border bg-surface/40 p-4">
               <h2 className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted-2">
-                Top markets · attributed volume
+                Top markets by volume
               </h2>
               <ul className="divide-y divide-border/60">
                 {summary.topAssets.map(([assetId, stats], i) => {
@@ -268,13 +269,12 @@ export function BuilderStatsView() {
                       </span>
                       <div className="min-w-0 flex-1">
                         {market ? (
-                          <a
-                            href={`/markets/${market.slug}`}
-                            className="block truncate text-[12px] text-foreground hover:text-accent hover:underline"
+                          <MarketLink
+                            slug={market.slug}
                             title={market.question}
-                          >
-                            {market.question}
-                          </a>
+                            listed={market.listed}
+                            className="block truncate text-[12px] text-foreground"
+                          />
                         ) : (
                           <span
                             className="block truncate font-mono text-[11px] text-muted-2"
@@ -284,7 +284,7 @@ export function BuilderStatsView() {
                           </span>
                         )}
                         <span className="text-[10px] text-muted-2">
-                          {stats.count} fills
+                          {stats.count} {stats.count === 1 ? "fill" : "fills"}
                         </span>
                       </div>
                       <span className="tabular text-[12px] font-semibold text-foreground">
@@ -298,9 +298,9 @@ export function BuilderStatsView() {
           ) : null}
 
           {summary.topTraders.length > 0 ? (
-            <section className="rounded-md border border-border bg-surface/40 p-4">
+            <section className="min-w-0 rounded-md border border-border bg-surface/40 p-4">
               <h2 className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted-2">
-                Top builders · cumulative volume
+                Top traders by volume
               </h2>
               <ul className="divide-y divide-border/60">
                 {summary.topTraders.map(([trader, stats], i) => {
@@ -331,7 +331,7 @@ export function BuilderStatsView() {
                           </span>
                         )}
                         <span className="text-[10px] text-muted-2">
-                          {stats.count} fills
+                          {stats.count} {stats.count === 1 ? "fill" : "fills"}
                         </span>
                       </div>
                       <span className="tabular text-[12px] font-semibold text-foreground">
@@ -372,7 +372,7 @@ function BuilderTradesTable({ trades }: { trades: RawTrade[] }) {
     () => trades.map((t) => t.assetId ?? "").filter(Boolean),
     [trades],
   );
-  const lookup = useMarketLookup(tokenIds);
+  const lookup = useMarketNames(tokenIds);
   return (
     <table className="w-full min-w-[960px] border-separate border-spacing-0 text-sm">
       <thead>
@@ -406,13 +406,12 @@ function BuilderTradesTable({ trades }: { trades: RawTrade[] }) {
               </Td>
               <Td>
                 {market ? (
-                  <a
-                    href={`/markets/${market.slug}`}
-                    className="block max-w-[28rem] truncate text-[12px] text-foreground hover:text-accent hover:underline"
+                  <MarketLink
+                    slug={market.slug}
                     title={market.question}
-                  >
-                    {market.question}
-                  </a>
+                    listed={market.listed}
+                    className="block max-w-[28rem] truncate text-[12px] text-foreground"
+                  />
                 ) : (
                   <span
                     className="font-mono text-[11px] text-muted-2"

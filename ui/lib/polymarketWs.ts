@@ -8,14 +8,15 @@
  * One physical WebSocket per browser tab, regardless of how many components
  * call `subscribe`. Subscriptions are ref-counted per asset_id; the underlying
  * connection opens lazily on the first subscribe and closes when refs drop to
- * zero. New asset subscriptions are batched within a small time window so a
- * single render that triggers N hooks results in one `subscribe` message
- * rather than N.
+ * zero. Changes to the set of assets are batched within a small time window so
+ * a single render that triggers N hooks results in one message rather than N.
+ *
+ * The first message on a connection names every asset (`type: "market"`). Later
+ * changes must use `operation: "subscribe" | "unsubscribe"`; repeating the
+ * first message is answered with "INVALID OPERATION" and adds nothing.
  *
  * Reconnection is exponential-backoff with a 30s cap. On reconnect we
- * re-subscribe to every asset we still have refs for. Polymarket's WS protocol
- * has no per-asset unsubscribe verb — we simply stop forwarding events for
- * dropped assets and rely on the close-on-zero-refs behaviour to flush them.
+ * re-subscribe to every asset we still have refs for.
  *
  * Heartbeat: send "PING" every 10s, server replies "PONG". A missed heartbeat
  * window will surface as an `onclose` from the browser and trigger reconnect
@@ -31,8 +32,46 @@ export type WsStatus = "idle" | "connecting" | "open" | "reconnecting" | "closed
 
 type AnyEvent = Record<string, unknown>;
 
+/** One changed price level. `size` is the new total at that price, 0 when the
+ *  level is gone. `best_bid`/`best_ask` are the book's best prices afterwards. */
+export type PriceChange = {
+  asset_id: string;
+  price: string;
+  size: string;
+  side: "BUY" | "SELL";
+  best_bid?: string;
+  best_ask?: string;
+};
+
+/**
+ * Which asset(s) a message concerns, with the event each asset's handlers get.
+ * A `price_change` message covers both outcomes of a market and has no
+ * `asset_id` of its own: the IDs are inside `price_changes`. Every other event
+ * is about one asset and is passed on unchanged.
+ */
+export function eventsByAsset(e: AnyEvent): Array<[string, AnyEvent]> {
+  if (e.event_type === "price_change") {
+    const byAsset = new Map<string, PriceChange[]>();
+    const all = Array.isArray(e.price_changes)
+      ? (e.price_changes as PriceChange[])
+      : [];
+    for (const change of all) {
+      if (typeof change?.asset_id !== "string") continue;
+      const list = byAsset.get(change.asset_id);
+      if (list) list.push(change);
+      else byAsset.set(change.asset_id, [change]);
+    }
+    return [...byAsset].map(([asset_id, changes]) => [
+      asset_id,
+      { event_type: e.event_type, timestamp: e.timestamp, asset_id, changes },
+    ]);
+  }
+  return typeof e.asset_id === "string" ? [[e.asset_id, e]] : [];
+}
+
 export type HandlerSet = {
   onBook?: (e: AnyEvent) => void;
+  /** `e.changes` holds this asset's PriceChange entries. */
   onPriceChange?: (e: AnyEvent) => void;
   onLastTrade?: (e: AnyEvent) => void;
   onTickSizeChange?: (e: AnyEvent) => void;
@@ -43,7 +82,8 @@ class PolymarketMarketWS {
   private status: WsStatus = "idle";
   private refs = new Map<string, number>();
   private subscribers = new Map<string, Set<HandlerSet>>();
-  private pendingSubscribeBatch = new Set<string>();
+  /** Assets the open connection currently sends events for. */
+  private subscribed = new Set<string>();
   private batchTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -51,12 +91,10 @@ class PolymarketMarketWS {
   private statusHandlers = new Set<(s: WsStatus) => void>();
 
   subscribe(assetIds: string[], handlers: HandlerSet): () => void {
-    const newAssets: string[] = [];
     const cleanIds = assetIds.filter((id) => typeof id === "string" && id.length > 0);
     for (const id of cleanIds) {
       const prev = this.refs.get(id) ?? 0;
       this.refs.set(id, prev + 1);
-      if (prev === 0) newAssets.push(id);
       let set = this.subscribers.get(id);
       if (!set) {
         set = new Set();
@@ -65,10 +103,7 @@ class PolymarketMarketWS {
       set.add(handlers);
     }
 
-    if (newAssets.length > 0) {
-      newAssets.forEach((id) => this.pendingSubscribeBatch.add(id));
-      this.scheduleBatchFlush();
-    }
+    if (cleanIds.length > 0) this.scheduleBatchFlush();
 
     return () => {
       for (const id of cleanIds) {
@@ -83,6 +118,7 @@ class PolymarketMarketWS {
         }
       }
       if (this.refs.size === 0) this.close();
+      else this.scheduleBatchFlush();
     };
   }
 
@@ -110,11 +146,9 @@ class PolymarketMarketWS {
     if (this.batchTimer != null) return;
     this.batchTimer = setTimeout(() => {
       this.batchTimer = null;
-      if (this.pendingSubscribeBatch.size === 0) return;
-      const ids = [...this.pendingSubscribeBatch];
-      this.pendingSubscribeBatch.clear();
+      if (this.refs.size === 0) return;
       if (this.status === "open") {
-        this.sendSubscribe(ids);
+        this.syncSubscriptions();
       } else if (this.status === "idle" || this.status === "closed") {
         // Connect will read this.refs and subscribe to everything.
         this.connect();
@@ -149,8 +183,8 @@ class PolymarketMarketWS {
       if (this.ws !== socket) return;
       this.setStatus("open");
       this.reconnectAttempt = 0;
-      const allAssets = [...this.refs.keys()];
-      if (allAssets.length > 0) this.sendSubscribe(allAssets);
+      this.subscribed = new Set(this.refs.keys());
+      this.send({ type: "market", assets_ids: [...this.subscribed] });
       this.startHeartbeat();
     };
     socket.onmessage = (ev) => {
@@ -173,18 +207,24 @@ class PolymarketMarketWS {
     };
   }
 
-  private sendSubscribe(assetIds: string[]) {
+  /** Bring an open connection in line with the assets we have refs for. */
+  private syncSubscriptions() {
+    const added = [...this.refs.keys()].filter((id) => !this.subscribed.has(id));
+    const dropped = [...this.subscribed].filter((id) => !this.refs.has(id));
+    if (added.length > 0) {
+      this.send({ operation: "subscribe", assets_ids: added });
+      for (const id of added) this.subscribed.add(id);
+    }
+    if (dropped.length > 0) {
+      this.send({ operation: "unsubscribe", assets_ids: dropped });
+      for (const id of dropped) this.subscribed.delete(id);
+    }
+  }
+
+  private send(message: Record<string, unknown>) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    if (assetIds.length === 0) return;
     try {
-      this.ws.send(
-        JSON.stringify({
-          type: "market",
-          auth: null,
-          markets: [],
-          assets_ids: assetIds,
-        }),
-      );
+      this.ws.send(JSON.stringify(message));
     } catch {
       // socket may have closed mid-send; close handler will reconnect
     }
@@ -235,12 +275,14 @@ class PolymarketMarketWS {
       : parsed && typeof parsed === "object"
         ? [parsed as AnyEvent]
         : [];
-    for (const e of events) this.dispatch(e);
+    for (const e of events) {
+      for (const [assetId, event] of eventsByAsset(e)) {
+        this.dispatch(assetId, event);
+      }
+    }
   }
 
-  private dispatch(e: AnyEvent) {
-    const assetId = typeof e.asset_id === "string" ? e.asset_id : null;
-    if (!assetId) return;
+  private dispatch(assetId: string, e: AnyEvent) {
     const subs = this.subscribers.get(assetId);
     if (!subs) return;
     const t = typeof e.event_type === "string" ? e.event_type : "";
@@ -276,12 +318,7 @@ class PolymarketMarketWS {
       clearTimeout(this.batchTimer);
       this.batchTimer = null;
     }
-    // Drop any not-yet-flushed subscribe batch. Otherwise a later subscribe()
-    // would flush these now-zero-ref asset ids alongside the new ones, and
-    // (since Polymarket has no unsubscribe verb) we'd receive + ignore events
-    // for assets nobody is subscribed to — wasted bandwidth that defeats the
-    // ref-counting intent.
-    this.pendingSubscribeBatch.clear();
+    this.subscribed.clear();
     if (this.ws) {
       try {
         this.ws.close();

@@ -14,9 +14,9 @@ import { Footer } from "@/components/Footer";
 import { WelcomeStatsBanner } from "@/components/WelcomeStatsBanner";
 
 export const metadata: Metadata = {
-  title: "Welcome to Auspex — the prediction-market screener",
+  title: "Welcome to Auspex, the screener for crypto bets",
   description:
-    "Auspex is a fast, no-account-required screener and one-click trading layer for Polymarket. Find sharp markets, place orders, get notified on fills.",
+    "Every open crypto market on Polymarket in one table, with its odds and, where a Binance price decides it, that price live. Look around without an account, and trade with your own wallet.",
 };
 
 /**
@@ -45,13 +45,12 @@ export default function WelcomePage() {
               Beta · No account required
             </div>
             <h1 className="mt-4 max-w-2xl text-4xl font-semibold tracking-tight text-foreground sm:text-5xl">
-              The prediction-market screener that pros use to find sharp bets.
+              Every crypto bet on Polymarket in one table.
             </h1>
             <p className="mt-4 max-w-2xl text-base text-muted">
-              Auspex sits on top of Polymarket. Browse 500+ live markets in
-              one sortable table, see who&apos;s buying what in real time,
-              and place orders in one click — without ever leaving the
-              screener.
+              Where a market settles on a Binance price, you see that price live
+              and how far it is from the level that decides the market. You can
+              trade from the same page.
             </p>
             <div className="mt-6 flex flex-wrap items-center gap-3">
               <a
@@ -69,7 +68,7 @@ export default function WelcomePage() {
               </a>
             </div>
             <p className="mt-4 text-[12px] text-muted-2">
-              No signup, no email collection. Your wallet signs everything.
+              No signup and no email address.
             </p>
             <WelcomeStatsBanner />
           </div>
@@ -85,19 +84,19 @@ export default function WelcomePage() {
               index={1}
               icon={<Search className="h-4 w-4 text-accent" aria-hidden="true" />}
               title="Browse markets"
-              body="A unified table with implied odds, distance to YES, clarity scores, settlement source, and 24h volume. Sort and filter to surface the ones that match your edge."
+              body="One table with the odds, the live price, the distance to the line, the end date and the trading volume of each market. Click a column to sort."
             />
             <Step
               index={2}
               icon={<Wallet className="h-4 w-4 text-accent" aria-hidden="true" />}
               title="Connect your wallet"
-              body="Privy handles the auth. Auspex auto-detects your Polymarket account from your EOA — no manual setup. Bridge USDC from any chain in one step via Across."
+              body="Use the wallet you signed up to Polymarket with. Auspex finds the account that belongs to it. Add funds from Base, Arbitrum, Solana and other networks."
             />
             <Step
               index={3}
               icon={<Zap className="h-4 w-4 text-accent" aria-hidden="true" />}
-              title="Trade in one click"
-              body="Pick a market, hit Buy YES or Buy NO, set your size. Orders ride the Polymarket CLOB at zero added fees — Auspex doesn't take a cut."
+              title="Trade"
+              body="Pick Yes or No, enter an amount and sign in your wallet. The form shows the price and Polymarket's fee before you sign. Auspex charges nothing."
             />
           </div>
         </section>
@@ -106,38 +105,38 @@ export default function WelcomePage() {
         <section className="border-t border-border bg-surface/20">
           <div className="mx-auto max-w-[1100px] px-4 py-12">
             <h2 className="text-[10px] font-semibold uppercase tracking-wider text-muted-2">
-              What's in the box
+              What else it does
             </h2>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
               <Feature
                 icon={<Search className="h-4 w-4 text-accent" aria-hidden="true" />}
-                title="Pro-grade screener"
-                body="Sort by volume, clarity, distance-to-trigger, or any column. Star markets, save filter combos as named views, share watchlists by URL."
+                title="Your own views"
+                body="Star markets, save a set of filters under a name, and share your watchlist as a link."
               />
               <Feature
                 icon={<Zap className="h-4 w-4 text-accent" aria-hidden="true" />}
-                title="Whale & follow feeds"
-                body="See every &gt;$100 fill in real time. Track your favorite wallets and watch their fills land in a unified feed."
+                title="Large trades and other traders"
+                body="See trades above $100 in the busiest markets as they happen. Follow a wallet to see its trades and positions."
               />
               <Feature
                 icon={<Bell className="h-4 w-4 text-accent" aria-hidden="true" />}
-                title="Free notifications"
-                body="Get a browser push the moment one of your orders fills. iOS Safari supported. Notifications inbox in-app for review later."
+                title="Notifications"
+                body="While Auspex is open in a tab, it tells you when an order fills, a market settles or a price reaches the level you set."
               />
               <Feature
                 icon={<KeyRound className="h-4 w-4 text-accent" aria-hidden="true" />}
-                title="Keyboard-first"
-                body="/ to focus search, j/k to move rows, ? for the full shortcut list. Pro affordances all the way down."
+                title="Keyboard shortcuts"
+                body="Press / to search and ? for the full list."
               />
               <Feature
                 icon={<ShieldCheck className="h-4 w-4 text-accent" aria-hidden="true" />}
-                title="No custody, no accounts"
-                body="Your wallet signs every order directly to the Polymarket CLOB. Auspex never holds funds, never holds keys, doesn't collect emails."
+                title="Your money stays yours"
+                body="Your wallet signs every order, and the money stays in your Polymarket account. Auspex never holds funds or keys."
               />
               <Feature
                 icon={<Sparkles className="h-4 w-4 text-accent" aria-hidden="true" />}
-                title="Mobile-friendly"
-                body="Every table reflows to a card stack on phones. The screener, your portfolio, your activity — all readable on a 6&quot; screen."
+                title="Works on a phone"
+                body="On small screens the tables turn into cards."
               />
             </div>
           </div>
@@ -150,8 +149,7 @@ export default function WelcomePage() {
               Ready to look around?
             </h2>
             <p className="mx-auto mt-2 max-w-md text-sm text-muted">
-              The screener is the product. Connect your wallet later — or
-              never. Either way works.
+              You don&apos;t need a wallet to use the screener.
             </p>
             <div className="mt-5 flex justify-center gap-3">
               <a

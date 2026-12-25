@@ -1,7 +1,7 @@
 "use client";
 
 import { Search, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 type Props = {
   value: string;
@@ -9,16 +9,29 @@ type Props = {
 };
 
 export function SearchBar({ value, onChange }: Props) {
-  // Local state for snappy typing; debounce upward sync to nuqs.
+  // The box keeps its own text, so typing never waits for the table, and hands
+  // it on 150 ms after the last key.
   const [local, setLocal] = useState(value);
+  // Texts handed on that haven't come back as `value` yet. By the time one
+  // does, more letters may have been typed, so it must not go back in the box.
+  const sent = useRef<string[]>([value]);
 
   useEffect(() => {
+    const i = sent.current.indexOf(value);
+    if (i >= 0) {
+      sent.current = sent.current.slice(i);
+      return;
+    }
+    // Set somewhere else: "Clear filters", a saved view, the back button.
+    sent.current = [value];
     setLocal(value);
   }, [value]);
 
   useEffect(() => {
+    if (local === sent.current.at(-1)) return;
     const id = setTimeout(() => {
-      if (local !== value) onChange(local);
+      sent.current.push(local);
+      onChange(local);
     }, 150);
     return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -32,6 +45,7 @@ export function SearchBar({ value, onChange }: Props) {
       <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-2" />
       <input
         type="search"
+        aria-label="Search markets"
         value={local}
         onChange={(e) => setLocal(e.target.value)}
         placeholder="Search markets…"

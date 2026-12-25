@@ -1,14 +1,12 @@
 "use client";
 
 import { useEffect } from "react";
+import { stageOf } from "./dataApi";
 import { useClobSession } from "./useClobSession";
 import { useUserPositions } from "./useUserPositions";
 
 // Strips a leading "(N) " badge so we don't compound badges across renders.
 const BADGE_RE = /^\(\d+\)\s+/;
-
-// Below this size we treat the position as dust (residual shares post-close).
-const DUST_THRESHOLD = 0.001;
 
 /**
  * Mounts a side-effect that prefixes `document.title` with "(N) " when the
@@ -26,9 +24,7 @@ export function useTabTitleBadge() {
 
   useEffect(() => {
     if (typeof document === "undefined") return;
-    const count =
-      positions?.filter((p) => Math.abs(p.size ?? 0) > DUST_THRESHOLD).length ??
-      0;
+    const count = positions?.filter((p) => stageOf(p) === "open").length ?? 0;
 
     let applying = false;
     const apply = () => {

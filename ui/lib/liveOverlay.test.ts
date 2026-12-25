@@ -2,94 +2,74 @@ import { describe, expect, it } from "vitest";
 import { applyLivePrices } from "./liveOverlay";
 import type { TableRow } from "./types";
 
-// Minimal live row; overlay only reads liveState/pair/threshold*/current*.
+/** "Will BTC reach $62,000?", with BTC at $60,000 in the snapshot. */
 function row(over: Partial<TableRow>): TableRow {
   return {
     liveState: "live",
+    observation: "touch",
     pair: "BTC/USDT",
-    thresholdValue: 62000,
+    thresholdValue: 62_000,
     thresholdOp: ">=",
-    currentValue: 60000,
+    currentValue: 60_000,
     alreadyTriggered: false,
-    distancePct: (62000 - 60000) / 62000,
+    distancePct: 2_000 / 60_000,
     ...over,
   } as TableRow;
 }
 
-const P = { BTCUSDT: 62185, ETHUSDT: 1746 };
+const P = { BTCUSDT: 62_185, ETHUSDT: 1_746 };
+const one = (over: Partial<TableRow>) => applyLivePrices([row(over)], P).rows[0];
 
-describe("applyLivePrices — >= markets", () => {
-  it("flips to triggered when spot crosses above threshold", () => {
-    const { rows, updated } = applyLivePrices(
-      [row({ thresholdValue: 62000, thresholdOp: ">=", currentValue: 60000 })],
-      P,
-    );
-    expect(updated).toBe(1);
-    expect(rows[0].currentValue).toBe(62185);
-    expect(rows[0].alreadyTriggered).toBe(true);
-    // spot above threshold → distance goes negative (past the line)
-    expect(rows[0].distancePct).toBeCloseTo((62000 - 62185) / 62000, 10);
+describe("applyLivePrices", () => {
+  it("triggers a touch market once the price is at the level", () => {
+    const r = one({});
+    expect(r.currentValue).toBe(62_185);
+    expect(r.alreadyTriggered).toBe(true);
+    expect(r.distancePct).toBeCloseTo((62_000 - 62_185) / 62_185, 10);
   });
 
-  it("stays below with a positive distance when spot is under threshold", () => {
-    const { rows } = applyLivePrices(
-      [row({ thresholdValue: 70000, thresholdOp: ">=" })],
-      P,
-    );
-    expect(rows[0].alreadyTriggered).toBe(false);
-    expect(rows[0].distancePct).toBeCloseTo((70000 - 62185) / 70000, 10);
-    expect(rows[0].distancePct).toBeGreaterThan(0);
-  });
-});
-
-describe("applyLivePrices — <= markets", () => {
-  it("triggers when spot is at/below threshold", () => {
-    const { rows } = applyLivePrices(
-      [row({ thresholdValue: 65000, thresholdOp: "<=", currentValue: 66000 })],
-      P,
-    );
-    expect(rows[0].alreadyTriggered).toBe(true); // 62185 <= 65000
-    expect(rows[0].distancePct).toBeCloseTo((62185 - 65000) / 65000, 10);
+  it("gives the move still needed as a share of the current price", () => {
+    const up = one({ thresholdValue: 70_000 });
+    expect(up.alreadyTriggered).toBe(false);
+    expect(up.distancePct).toBeCloseTo((70_000 - 62_185) / 62_185, 10);
+    const down = one({ thresholdValue: 60_000, thresholdOp: "<=" });
+    expect(down.alreadyTriggered).toBe(false);
+    expect(down.distancePct).toBeCloseTo((62_185 - 60_000) / 62_185, 10);
   });
 
-  it("not triggered when spot is above a <= threshold", () => {
-    const { rows } = applyLivePrices(
-      [row({ thresholdValue: 60000, thresholdOp: "<=" })],
-      P,
-    );
-    expect(rows[0].alreadyTriggered).toBe(false); // 62185 > 60000
-    expect(rows[0].distancePct).toBeCloseTo((62185 - 60000) / 60000, 10);
+  it("never triggers a market that one closing price decides", () => {
+    const r = one({ observation: "close" });
+    expect(r.distancePct).toBeLessThan(0);
+    expect(r.alreadyTriggered).toBe(false);
+  });
+
+  it("does not trigger a row whose kind isn't known", () => {
+    expect(one({ observation: undefined }).alreadyTriggered).toBe(false);
+  });
+
+  it("handles ranges from below, inside and above", () => {
+    const range = { observation: "close", thresholdOp: "between" } as const;
+    const below = one({ ...range, thresholdValue: 64_000, thresholdUpper: 66_000 });
+    expect(below.distancePct).toBeCloseTo((64_000 - 62_185) / 62_185, 10);
+    const inside = one({ ...range, thresholdValue: 62_000, thresholdUpper: 64_000 });
+    expect(inside.distancePct).toBeCloseTo(-185 / 62_185, 10);
+    const above = one({ ...range, thresholdValue: 58_000, thresholdUpper: 60_000 });
+    expect(above.distancePct).toBeCloseTo((62_185 - 60_000) / 62_185, 10);
   });
 });
 
-describe("applyLivePrices — pass-through (never mutate)", () => {
-  it("leaves non-live rows untouched", () => {
-    const r = row({ liveState: "deferred" as TableRow["liveState"] });
-    const { rows, updated } = applyLivePrices([r], P);
-    expect(updated).toBe(0);
-    expect(rows[0]).toBe(r); // same reference
-  });
-
-  it("leaves rows whose symbol isn't in the live set", () => {
-    const r = row({ pair: "DOGE/USDT" });
+describe("rows it leaves alone", () => {
+  it.each<[string, Partial<TableRow>]>([
+    ["no live price in the snapshot", { liveState: "deferred" }],
+    ["coin without a price", { pair: "DOGE/USDT" }],
+    ["no pair", { pair: null }],
+    ["no direction", { thresholdOp: null }],
+    ["range without an upper end", { thresholdOp: "between" }],
+    ["same price as before", { currentValue: 62_185 }],
+  ])("%s", (_, over) => {
+    const r = row(over);
     const { rows, updated } = applyLivePrices([r], P);
     expect(updated).toBe(0);
     expect(rows[0]).toBe(r);
-  });
-
-  it("leaves zero-threshold rows (undefined fraction)", () => {
-    const r = row({ thresholdValue: 0 });
-    expect(applyLivePrices([r], P).updated).toBe(0);
-  });
-
-  it("leaves rows with no pair or missing op", () => {
-    expect(applyLivePrices([row({ pair: null })], P).updated).toBe(0);
-    expect(applyLivePrices([row({ thresholdOp: null })], P).updated).toBe(0);
-  });
-
-  it("does not count a no-op when live spot equals the snapshot", () => {
-    const r = row({ currentValue: 62185, thresholdValue: 62000, thresholdOp: ">=", alreadyTriggered: true, distancePct: (62000 - 62185) / 62000 });
-    const { updated } = applyLivePrices([r], P);
-    expect(updated).toBe(0);
   });
 });

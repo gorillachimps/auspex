@@ -2,17 +2,22 @@
 
 import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/cn";
-import { fmtImpliedPct } from "@/lib/format";
-import { useLiveMid, useWsStatus } from "@/lib/useLiveMarket";
+import { fmtCents, fmtImpliedPct } from "@/lib/format";
+import {
+  midFromBook,
+  topAsk,
+  topBid,
+  useLiveBook,
+  useWsStatus,
+} from "@/lib/useLiveMarket";
 
 const FLASH_MS = 600;
 
 type Props = {
   /** Conditional-token id for the YES outcome. */
   tokenYes: string | null;
-  /** Best bid from the snapshot — used as the static hint. */
+  /** Best bid and ask from the snapshot, shown until the live book arrives. */
   bestBid?: number | null;
-  /** Best ask from the snapshot — used as the static hint. */
   bestAsk?: number | null;
   /** Snapshot implied probability, shown until the live feed delivers a mid. */
   fallbackImpliedYes?: number | null;
@@ -27,11 +32,14 @@ type Props = {
  */
 export function LivePmImpliedStat({
   tokenYes,
-  bestBid,
-  bestAsk,
+  bestBid: snapshotBid,
+  bestAsk: snapshotAsk,
   fallbackImpliedYes,
 }: Props) {
-  const liveMid = useLiveMid(tokenYes);
+  const book = useLiveBook(tokenYes);
+  const liveMid = midFromBook(book);
+  const bestBid = book ? topBid(book) : snapshotBid;
+  const bestAsk = book ? topAsk(book) : snapshotAsk;
   const wsStatus = useWsStatus();
 
   // Flash direction tracking: green when the mid ticks up, rose when down.
@@ -59,7 +67,7 @@ export function LivePmImpliedStat({
   return (
     <div className="rounded-md border border-border bg-surface/40 px-3 py-2">
       <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-muted-2">
-        <span>PM implied</span>
+        <span>Odds</span>
         <LivePip status={wsStatus} />
       </div>
       <div
@@ -77,7 +85,7 @@ export function LivePmImpliedStat({
         {effective != null ? fmtImpliedPct(effective) : "—"}
         {effective != null ? (
           <span className="ml-2 align-baseline text-[12px] font-normal text-muted">
-            ${effective.toFixed(2)}/share
+            {fmtCents(effective)} a share
           </span>
         ) : null}
       </div>

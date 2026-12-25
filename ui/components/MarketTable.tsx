@@ -3,48 +3,236 @@
 import {
   flexRender,
   getCoreRowModel,
-  getSortedRowModel,
   useReactTable,
   createColumnHelper,
-  type Row,
   type SortingState,
 } from "@tanstack/react-table";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, ChevronsUpDown, Sparkle } from "lucide-react";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  ChevronsUpDown,
+  Sparkle,
+} from "lucide-react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { cn } from "@/lib/cn";
 import { familyMeta, FAMILY_TONE_CLASSES } from "@/lib/families";
 import {
+  fmtCoinPrice,
   fmtCompactUSD,
   fmtDaysLeft,
   fmtSignedPP,
   fmtSourceLabel,
-  fmtUSD,
   urgencyForEnd,
 } from "@/lib/format";
-import type { TableRow } from "@/lib/types";
+import { isCloseCall } from "@/lib/priceRule";
+import { sortRows } from "@/lib/sortRows";
+import { outcomeName } from "@/lib/types";
+import type { LiveRow } from "@/lib/useLiveOdds";
+import { useMediaQuery } from "@/lib/useMediaQuery";
 import { DeltaBar } from "./DeltaBar";
+import {
+  CLOSE_CALL_HINT,
+  EndedTag,
+  FLIP_SCORE_HINT,
+  isTradable,
+} from "./marketRow";
 import { RcBar } from "./RcBar";
 import { PmBar } from "./PmBar";
 import { StarToggle } from "./StarToggle";
 import { ExpandedRow } from "./ExpandedRow";
 import { MobileMarketList } from "./MobileMarketList";
+import { OrderTicket } from "./OrderTicket";
 import { Tooltip } from "./Tooltip";
 
 type Props = {
-  rows: TableRow[];
+  rows: LiveRow[];
   sorting: SortingState;
   onSortingChange: (next: SortingState) => void;
   onClearFilters?: () => void;
   density?: "compact" | "default";
+  /** More rows are on their way, so an empty table isn't final yet. */
+  loading?: boolean;
 };
 
-const columnHelper = createColumnHelper<TableRow>();
+/** Rows drawn at first, and added each time the end of the list comes near.
+ *  Drawing all 500 at once took a mid-range phone about 5 seconds. */
+const ROWS_PER_STEP = 50;
 
-export function MarketTable({ rows, sorting, onSortingChange, onClearFilters, density = "default" }: Props) {
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+/**
+ * The list of markets: a table on wide screens, cards on phones. Sorts the
+ * rows, draws them in steps and opens the order form for its Yes and No
+ * buttons.
+ */
+export function MarketTable({
+  rows,
+  sorting,
+  onSortingChange,
+  onClearFilters,
+  density = "default",
+  loading = false,
+}: Props) {
+  const wide = useMediaQuery("(min-width: 768px)");
+  const sorted = useMemo(() => sortRows(rows, sorting), [rows, sorting]);
+  const [limit, setLimit] = useState(ROWS_PER_STEP);
+  const shown = useMemo(() => sorted.slice(0, limit), [sorted, limit]);
+  const showMore = useCallback(() => setLimit((n) => n + ROWS_PER_STEP), []);
+
+  const [ticket, setTicket] = useState<{
+    market: LiveRow;
+    outcome: "yes" | "no";
+  } | null>(null);
+  const onTrade = useCallback(
+    (market: LiveRow, outcome: "yes" | "no") => setTicket({ market, outcome }),
+    [],
+  );
+
+  // "Jump to row" from the movers bar. The row may first have to be drawn, and
+  // the screener may first have to drop a filter that hides it, so this waits
+  // for the row to appear (at most 2 seconds).
+  const [target, setTarget] = useState<string | null>(null);
   const [highlight, setHighlight] = useState<string | null>(null);
-  const tableContainerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onFocus = (ev: Event) => setTarget((ev as CustomEvent<string>).detail);
+    window.addEventListener("auspex:focus-market", onFocus);
+    return () => window.removeEventListener("auspex:focus-market", onFocus);
+  }, []);
+  useEffect(() => {
+    if (!target) return;
+    const giveUp = setTimeout(() => setTarget(null), 2000);
+    return () => clearTimeout(giveUp);
+  }, [target]);
+  useEffect(() => {
+    if (!target) return;
+    const index = sorted.findIndex((r) => r.id === target);
+    if (index < 0) return;
+    if (index >= limit) {
+      setLimit(index + 1);
+      return;
+    }
+    document
+      .querySelector(`[data-row-id="${CSS.escape(target)}"]`)
+      ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    setHighlight(target);
+    setTarget(null);
+  }, [target, sorted, limit]);
+  useEffect(() => {
+    if (!highlight) return;
+    const id = setTimeout(() => setHighlight(null), 1800);
+    return () => clearTimeout(id);
+  }, [highlight]);
 
+  if (rows.length === 0) {
+    return (
+      <div className="flex flex-col items-center gap-3 border-t border-border px-4 py-12 text-center text-sm text-muted">
+        <span>
+          {loading ? "Loading markets…" : "No markets match the current filter."}
+        </span>
+        {onClearFilters && !loading ? (
+          <button
+            type="button"
+            onClick={onClearFilters}
+            className="rounded-md border border-border-strong bg-surface px-3 py-1 text-[12px] font-medium text-foreground hover:bg-surface-2"
+          >
+            Clear filters
+          </button>
+        ) : null}
+      </div>
+    );
+  }
+
+  const hidden = sorted.length - shown.length;
+  return (
+    <>
+      {wide ? (
+        <DesktopTable
+          rows={shown}
+          sorting={sorting}
+          onSortingChange={onSortingChange}
+          onTrade={onTrade}
+          highlight={highlight}
+          density={density}
+        />
+      ) : (
+        <MobileMarketList
+          rows={shown}
+          onTrade={onTrade}
+          highlight={highlight}
+        />
+      )}
+      {hidden > 0 ? <ShowMore hidden={hidden} onShow={showMore} /> : null}
+      <OrderTicket
+        open={ticket !== null}
+        market={ticket?.market ?? null}
+        initialOutcome={ticket?.outcome ?? "yes"}
+        onClose={() => setTicket(null)}
+      />
+    </>
+  );
+}
+
+/** Button under the list that presses itself when it comes near the screen. */
+function ShowMore({ hidden, onShow }: { hidden: number; onShow: () => void }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) onShow();
+      },
+      { rootMargin: "600px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+    // `hidden` changes after every step. Observing again then reports whether
+    // the button is still near the screen.
+  }, [hidden, onShow]);
+  return (
+    <div className="flex justify-center border-t border-border py-4">
+      <button
+        ref={ref}
+        type="button"
+        onClick={onShow}
+        className="rounded-md border border-border-strong bg-surface px-3 py-1.5 text-[12px] font-medium text-muted hover:text-foreground"
+      >
+        Show more markets ({hidden.toLocaleString()} left)
+      </button>
+    </div>
+  );
+}
+
+const columnHelper = createColumnHelper<LiveRow>();
+
+/** The market column takes whatever width the others leave. */
+function columnWidth(id: string, width: number) {
+  return id === "market" ? undefined : { width };
+}
+
+function DesktopTable({
+  rows,
+  sorting,
+  onSortingChange,
+  onTrade,
+  highlight,
+  density,
+}: {
+  rows: LiveRow[];
+  sorting: SortingState;
+  onSortingChange: (next: SortingState) => void;
+  onTrade: (market: LiveRow, outcome: "yes" | "no") => void;
+  highlight: string | null;
+  density: "compact" | "default";
+}) {
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const toggleExpanded = (id: string) =>
     setExpanded((prev) => {
       const next = new Set(prev);
@@ -52,29 +240,6 @@ export function MarketTable({ rows, sorting, onSortingChange, onClearFilters, de
       else next.add(id);
       return next;
     });
-
-  useEffect(() => {
-    function onFocus(ev: Event) {
-      const id = (ev as CustomEvent<string>).detail;
-      // Wait two frames so any filter change in Screener has been committed
-      // and the row is in the DOM before we look it up.
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          const node = document.querySelector(
-            `[data-row-id="${CSS.escape(id)}"]`,
-          ) as HTMLElement | null;
-          if (!node) return;
-          node.scrollIntoView({ behavior: "smooth", block: "center" });
-          setHighlight(id);
-          setTimeout(() => {
-            setHighlight((cur) => (cur === id ? null : cur));
-          }, 1800);
-        });
-      });
-    }
-    window.addEventListener("auspex:focus-market", onFocus);
-    return () => window.removeEventListener("auspex:focus-market", onFocus);
-  }, []);
 
   const columns = useMemo(
     () => [
@@ -118,36 +283,22 @@ export function MarketTable({ rows, sorting, onSortingChange, onClearFilters, de
           const r = row.original;
           const meta = familyMeta(r.family);
           const tone = FAMILY_TONE_CLASSES[meta.tone];
-          const sharp = isSharpSignal(r);
-          // "Settling" = the market's close date is in the past but it's
-          // still in the active snapshot — i.e. trading is over but the
-          // outcome hasn't been finalised yet (typically a UMA / oracle
-          // arbitration phase). Don't try to trade these.
-          const settling = urgencyForEnd(r.endDate) === "ended";
           return (
-            <div className="flex min-w-0 flex-col gap-0.5 py-1">
-              <div className="flex min-w-0 items-center gap-1.5">
-                {sharp ? (
+            <div className="flex min-w-[240px] flex-col gap-0.5 py-1">
+              <a
+                href={`/markets/${r.slug}`}
+                className="text-[13px] font-medium leading-snug text-foreground hover:text-accent hover:underline decoration-dotted underline-offset-2"
+              >
+                {isCloseCall(r) ? (
                   <Sparkle
-                    className="h-3 w-3 shrink-0 text-accent"
-                    aria-hidden="true"
+                    className="mr-1 inline h-3 w-3 align-baseline text-accent"
                     role="img"
                   >
-                    <title>
-                      Sharp signal — high clarity score with the market
-                      still pricing it as uncertain. Worth a closer look.
-                    </title>
+                    <title>{CLOSE_CALL_HINT}</title>
                   </Sparkle>
                 ) : null}
-                <a
-                  href={`/markets/${r.slug}`}
-                  onClick={(ev) => ev.stopPropagation()}
-                  className="truncate text-[13px] font-medium leading-snug text-foreground hover:text-accent hover:underline decoration-dotted underline-offset-2"
-                  title={r.question}
-                >
-                  {r.question}
-                </a>
-              </div>
+                {r.question}
+              </a>
               <div className="flex flex-wrap items-center gap-1.5">
                 <span
                   className={cn(
@@ -157,14 +308,7 @@ export function MarketTable({ rows, sorting, onSortingChange, onClearFilters, de
                 >
                   {meta.short}
                 </span>
-                {settling ? (
-                  <span
-                    className="inline-flex w-fit items-center rounded-full bg-amber-500/15 px-1.5 py-0 text-[10px] font-semibold uppercase tracking-wide text-amber-300 ring-1 ring-amber-400/40"
-                    title="Trading is closed for this market. It's waiting on its oracle / arbitration to finalise the outcome — don't try to place orders."
-                  >
-                    Settling
-                  </span>
-                ) : null}
+                <EndedTag row={r} />
               </div>
             </div>
           );
@@ -180,7 +324,7 @@ export function MarketTable({ rows, sorting, onSortingChange, onClearFilters, de
           />
         ),
         cell: ({ getValue }) => <PmBar impliedYes={getValue() as number | null} />,
-        sortingFn: numericNullsLast,
+        sortDescFirst: true,
         size: 64,
       }),
       columnHelper.accessor((r) => fmtSourceLabel(r.source, r.pair), {
@@ -188,7 +332,7 @@ export function MarketTable({ rows, sorting, onSortingChange, onClearFilters, de
         header: () => (
           <Tooltip
             label="Settles by"
-            hint="The data feed we check to decide the outcome — e.g. Binance spot price, on-chain treasury activity, or Polymarket's own judgment for subjective markets."
+            hint="What decides the outcome under Polymarket's rules: a Binance price, the token's value a day after launch, a launch itself, or news reports."
           />
         ),
         cell: ({ getValue }) => (
@@ -204,7 +348,7 @@ export function MarketTable({ rows, sorting, onSortingChange, onClearFilters, de
         header: () => (
           <Tooltip
             label="Right now"
-            hint="The live value from the settlement source — current price, treasury balance, etc. Shows — for markets where the outcome can't be auto-checked (subjective markets resolve manually)."
+            hint="The coin's current Binance price, for markets that settle on one. Other markets have no live number to follow."
           />
         ),
         cell: ({ row }) => {
@@ -212,52 +356,38 @@ export function MarketTable({ rows, sorting, onSortingChange, onClearFilters, de
           if (r.liveState !== "live" || r.currentValue == null) {
             return <span className="text-[12px] text-muted-2">—</span>;
           }
-          const unit = r.currentValueUnit ?? "USD";
           return (
             <span className="tabular text-[12px] text-foreground">
-              {unit === "USD" ? fmtUSD(r.currentValue) : `${r.currentValue} ${unit}`}
+              {fmtCoinPrice(r.currentValue)}
             </span>
           );
         },
-        sortingFn: numericNullsLast,
-        size: 96,
+        sortDescFirst: true,
+        size: 72,
       }),
       columnHelper.accessor("distancePct", {
         id: "delta",
         header: () => (
           <Tooltip
             label="Distance"
-            hint="How far the live value still has to move to trigger YES. 0% = right at the line, +5% = a 5% move still needed; a ✓ pill replaces the number once the trigger has been crossed. Click to sort closest-to-trigger first."
+            hint="How far the price still has to move for YES, and which way: ↑ 5% = it must rise 5%. “Above by 3%” = on the YES side now, but only the closing price counts. ✓ triggered = the level was reached, which decides the market. Click to sort by the smallest distance."
           />
         ),
-        cell: ({ row }) => {
-          const r = row.original;
-          return (
-            <DeltaBar
-              distance={r.distancePct}
-              alreadyTriggered={r.alreadyTriggered}
-              deferred={r.liveState !== "live"}
-            />
-          );
-        },
-        sortingFn: (a, b) => {
-          const av = absOrInfinity(a.original.distancePct);
-          const bv = absOrInfinity(b.original.distancePct);
-          return av - bv;
-        },
-        size: 140,
+        cell: ({ row }) => <DeltaBar row={row.original} />,
+        sortDescFirst: false,
+        size: 116,
       }),
       columnHelper.accessor("rc", {
         id: "rc",
         header: () => (
           <Tooltip
-            label="Clarity"
-            hint="How clearly this market will resolve. Higher = cleaner path to YES or NO. Mixes how close we are to triggering, how soon it closes, and how much volume it's seen. Only scored for markets we can auto-check."
+            label="Flip score"
+            hint={FLIP_SCORE_HINT}
           />
         ),
         cell: ({ getValue }) => <RcBar rc={getValue() as number | null} />,
-        sortingFn: numericNullsLast,
-        size: 72,
+        sortDescFirst: true,
+        size: 64,
       }),
       columnHelper.accessor("endDate", {
         id: "days",
@@ -284,21 +414,8 @@ export function MarketTable({ rows, sorting, onSortingChange, onClearFilters, de
             </span>
           );
         },
-        sortingFn: (a, b) => {
-          // Sort by TIME-UNTIL-CLOSE rather than absolute endDate. Already-
-          // ended markets (negative remaining time) and date-less markets
-          // both sink to the bottom in ascending sort — soonest TRADEABLE
-          // first. Without this, ended markets had the smallest absolute
-          // timestamp and bubbled to the top of "closes soonest", which is
-          // exactly the wrong order from a trader's perspective.
-          const now = Date.now();
-          const av = Date.parse(a.original.endDate ?? "");
-          const bv = Date.parse(b.original.endDate ?? "");
-          const ar = Number.isFinite(av) && av > now ? av - now : Number.POSITIVE_INFINITY;
-          const br = Number.isFinite(bv) && bv > now ? bv - now : Number.POSITIVE_INFINITY;
-          return ar - br;
-        },
-        size: 80,
+        sortDescFirst: false,
+        size: 64,
       }),
       columnHelper.accessor("oneDayChange", {
         id: "delta24h",
@@ -324,11 +441,7 @@ export function MarketTable({ rows, sorting, onSortingChange, onClearFilters, de
             </span>
           );
         },
-        sortingFn: (a, b) => {
-          const av = a.original.oneDayChange ?? 0;
-          const bv = b.original.oneDayChange ?? 0;
-          return Math.abs(av) - Math.abs(bv);
-        },
+        sortDescFirst: true,
         size: 64,
       }),
       columnHelper.accessor("liquidity", {
@@ -353,8 +466,8 @@ export function MarketTable({ rows, sorting, onSortingChange, onClearFilters, de
             </span>
           );
         },
-        sortingFn: numericNullsLast,
-        size: 72,
+        sortDescFirst: true,
+        size: 64,
       }),
       columnHelper.accessor("volume24h", {
         id: "volume24h",
@@ -370,59 +483,43 @@ export function MarketTable({ rows, sorting, onSortingChange, onClearFilters, de
             {fmtCompactUSD(getValue() as number)}
           </span>
         ),
-        size: 72,
+        sortDescFirst: true,
+        size: 64,
       }),
       columnHelper.display({
         id: "trade",
         header: () => null,
         cell: ({ row }) => {
           const r = row.original;
-          // Mirror MobileMarketList: never offer an order entry point on a
-          // market whose close date has passed — the CLOB rejects those.
-          const tradable =
-            !!r.tokenYes && !!r.tokenNo && urgencyForEnd(r.endDate) !== "ended";
-          const open = (outcome: "yes" | "no") => {
-            if (typeof window === "undefined" || !tradable) return;
-            window.dispatchEvent(
-              new CustomEvent("auspex:open-ticket", {
-                detail: { id: r.id, outcome },
-              }),
-            );
-          };
+          const tradable = isTradable(r);
           return (
             <div className="flex items-center justify-end gap-1">
               <button
                 type="button"
                 disabled={!tradable}
-                aria-label={`Buy YES ${r.question}`}
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  open("yes");
-                }}
+                aria-label={`Buy ${outcomeName(r, "yes")}: ${r.question}`}
+                onClick={() => onTrade(r, "yes")}
                 className="rounded-md border border-emerald-400/30 bg-emerald-500/5 px-2 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/15 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                Yes
+                {outcomeName(r, "yes")}
               </button>
               <button
                 type="button"
                 disabled={!tradable}
-                aria-label={`Buy NO ${r.question}`}
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  open("no");
-                }}
+                aria-label={`Buy ${outcomeName(r, "no")}: ${r.question}`}
+                onClick={() => onTrade(r, "no")}
                 className="rounded-md border border-rose-400/30 bg-rose-500/5 px-2 py-1 text-[11px] font-semibold text-rose-300 hover:bg-rose-500/15 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                No
+                {outcomeName(r, "no")}
               </button>
             </div>
           );
         },
-        size: 96,
+        size: 92,
         enableSorting: false,
       }),
     ],
-    [expanded],
+    [expanded, onTrade],
   );
 
   const table = useReactTable({
@@ -435,25 +532,17 @@ export function MarketTable({ rows, sorting, onSortingChange, onClearFilters, de
       onSortingChange(next);
     },
     getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
+    // The rows arrive sorted and cut to the ones to draw. A header click only
+    // reports the new sort setting.
+    manualSorting: true,
+    enableSortingRemoval: false,
   });
 
   const totalCols = table.getAllLeafColumns().length;
 
   return (
-    <>
-      <div className="md:hidden">
-        <MobileMarketList
-          rows={rows}
-          sorting={sorting}
-          onClearFilters={onClearFilters}
-        />
-      </div>
-      <div
-        ref={tableContainerRef}
-        className="hidden overflow-x-auto scrollbar-thin md:block"
-      >
-      <table className="w-full min-w-[1100px] border-separate border-spacing-0 text-sm">
+    <div className="overflow-x-auto scrollbar-thin">
+      <table className="w-full min-w-[1000px] border-separate border-spacing-0 text-sm">
         <thead>
           {table.getHeaderGroups().map((hg) => (
             <tr key={hg.id}>
@@ -474,9 +563,10 @@ export function MarketTable({ rows, sorting, onSortingChange, onClearFilters, de
                     key={header.id}
                     scope="col"
                     aria-sort={ariaSort}
-                    style={{ width: header.getSize() }}
+                    style={columnWidth(header.column.id, header.getSize())}
                     className={cn(
-                      "border-b border-border bg-surface/40 px-3 py-2 text-left text-[11px] font-medium uppercase tracking-wider text-muted",
+                      "border-b border-border px-2 py-2 text-left text-[11px] font-medium uppercase tracking-wider text-muted",
+                      header.column.id === "trade" ? STICKY_CELL : "bg-surface/40",
                       isSortable && "cursor-pointer select-none hover:text-foreground",
                     )}
                     // No role="button" here — it would replace the columnheader
@@ -532,10 +622,11 @@ export function MarketTable({ rows, sorting, onSortingChange, onClearFilters, de
                   {row.getVisibleCells().map((cell) => (
                     <td
                       key={cell.id}
-                      style={{ width: cell.column.getSize() }}
+                      style={columnWidth(cell.column.id, cell.column.getSize())}
                       className={cn(
-                        "border-b border-border/70 px-3 align-middle",
+                        "border-b border-border/70 px-2 align-middle",
                         density === "compact" ? "py-0.5" : "py-1.5",
+                        cell.column.id === "trade" && STICKY_CELL,
                       )}
                     >
                       {flexRender(cell.column.columnDef.cell, cell.getContext())}
@@ -550,59 +641,11 @@ export function MarketTable({ rows, sorting, onSortingChange, onClearFilters, de
           })}
         </tbody>
       </table>
-      {table.getRowModel().rows.length === 0 ? (
-        <div className="flex flex-col items-center gap-3 px-4 py-12 text-center text-sm text-muted">
-          <span>No markets match the current filter.</span>
-          {onClearFilters ? (
-            <button
-              type="button"
-              onClick={onClearFilters}
-              className="rounded-md border border-border-strong bg-surface px-3 py-1 text-[12px] font-medium text-foreground hover:bg-surface-2"
-            >
-              Clear filters
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-      </div>
-    </>
+    </div>
   );
 }
 
-/**
- * "Sharp signal" sigil criteria — flags the small subset of rows where it's
- * worth paying attention. Intentionally narrow so the badge stays meaningful:
- *
- *   - Clarity score is high (RC ≥ 70) — we're confident in the read
- *   - Distance is material (|distance| ≥ 5%) — the live data still has room
- *     to move, so the trigger isn't a foregone conclusion baked into the book
- *   - Implied probability sits in the uncertain band (20–80%) — if the
- *     market is already ≥80% confident, the screener's confidence isn't
- *     adding new information
- *   - Not already triggered — once the line is crossed there's no edge
- *
- * Tuned to fire on roughly the top 5% of live-state rows. Adjust the
- * thresholds if it starts feeling either too rare or too noisy.
- */
-function isSharpSignal(r: TableRow): boolean {
-  if (r.rc == null || r.rc < 70) return false;
-  if (r.distancePct == null || Math.abs(r.distancePct) < 0.05) return false;
-  if (r.alreadyTriggered) return false;
-  if (r.impliedYes == null) return false;
-  if (r.impliedYes < 0.2 || r.impliedYes > 0.8) return false;
-  return true;
-}
-
-function numericNullsLast(a: Row<TableRow>, b: Row<TableRow>, columnId: string) {
-  const av = a.getValue(columnId) as number | null;
-  const bv = b.getValue(columnId) as number | null;
-  if (av == null && bv == null) return 0;
-  if (av == null) return 1;
-  if (bv == null) return -1;
-  return av - bv;
-}
-
-function absOrInfinity(n: number | null) {
-  if (n == null || !isFinite(n)) return Number.POSITIVE_INFINITY;
-  return Math.abs(n);
-}
+/** Keeps the Yes and No buttons on screen when the table is wider than the
+ *  window. Opaque, because the other columns pass under it. */
+const STICKY_CELL =
+  "sticky right-0 z-10 border-l border-l-border/70 bg-background";

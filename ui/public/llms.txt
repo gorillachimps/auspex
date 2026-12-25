@@ -1,18 +1,20 @@
 # Auspex
 
-> A Polymarket-backed crypto-bet screener and trading surface. Live crypto prediction markets scored by distance-to-trigger and resolution confidence, with non-custodial trading, wallet tracking, social follows, and distance-to-trigger alerts.
+> A screener and trading page for Polymarket's crypto markets. For markets that settle on a Binance price, it shows the live price and how far it still has to move for YES. Includes non-custodial trading, wallet tracking and price alerts.
 
 ## Pages
 
-- [Screener](https://auspex.to/): the home screener — live crypto prediction markets sorted by signal
-- [Docs](https://auspex.to/docs): how Auspex works
-- [Leaderboard](https://auspex.to/leaderboard): top Polymarket traders by performance
-- [Security](https://auspex.to/security): the non-custodial security model
-- [Changelog](https://auspex.to/changelog): release notes
-- [Privacy](https://auspex.to/privacy) · [Terms](https://auspex.to/terms)
+- [Screener](https://www.auspex.to/): every open crypto market on Polymarket, sortable and searchable
+- [Docs](https://www.auspex.to/docs): what distance, flip score and the market types mean
+- [Leaderboard](https://www.auspex.to/leaderboard): top Polymarket traders by profit
+- [API](https://www.auspex.to/api): the market data as JSON, free and without a key
+- [Security](https://www.auspex.to/security): the non-custodial security model
+- [Changelog](https://www.auspex.to/changelog): release notes
+- [Privacy](https://www.auspex.to/privacy) · [Terms](https://www.auspex.to/terms)
 
 ## About
 
 - Non-custodial: your wallet signs every trade; Auspex never holds funds or the keys that authorize a transfer.
-- Data: the Polymarket CLOB for live order books and a crypto-event snapshot refreshed roughly every 15 minutes.
+- Data: order books and odds come from Polymarket, coin prices from Binance. The list of markets is rebuilt several times a day.
+- Fees: Auspex charges nothing. Polymarket charges a taker fee on orders that fill right away.
 - Not affiliated with Polymarket. Informational only; not trading or investment advice.

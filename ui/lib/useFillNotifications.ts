@@ -1,27 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { fetchTradesPage } from "./dataApi";
 import { useClobSession } from "./useClobSession";
 import { addNotification } from "./useNotifications";
 
 const POLL_MS = 30_000;
-const HOST = "https://data-api.polymarket.com";
 const STORAGE_KEY = "auspex:notify:enabled";
 const SW_URL = "/sw.js";
-
-type Trade = {
-  side?: "BUY" | "SELL";
-  asset?: string;
-  outcome?: string;
-  outcomeIndex?: number;
-  price?: number;
-  size?: number;
-  sizeUsdc?: number;
-  title?: string;
-  slug?: string;
-  transactionHash?: string;
-  timestamp?: number;
-};
 
 export type NotificationPermissionState =
   | "unsupported"
@@ -30,8 +16,8 @@ export type NotificationPermissionState =
   | "denied";
 
 /**
- * Polls the data-api `/trades?user=…` endpoint every 30 s for the connected
- * account, diffs against trades we've already seen, and pops a browser
+ * Reads the connected account's latest trades every 30 s, diffs against the
+ * ones we've already seen, and pops a browser
  * notification on each new fill. The first poll is a "bootstrap" — records
  * what's already there without notifying so existing trades from before the
  * page loaded don't all blow up the notification tray at once.
@@ -125,13 +111,11 @@ export function useFillNotifications() {
 
     async function poll() {
       try {
-        // takerOnly defaults to true upstream — pass false so maker-side fills
-        // (a resting order that gets hit) also raise a fill notification.
-        const url = `${HOST}/trades?user=${funder}&limit=25&takerOnly=false`;
-        const r = await fetch(url, { cache: "no-store" });
-        if (!r.ok) return;
-        const data = (await r.json()) as Trade[];
-        if (cancelled || !Array.isArray(data)) return;
+        const { trades: data } = await fetchTradesPage({
+          user: funder as string,
+          limit: 25,
+        });
+        if (cancelled) return;
 
         if (!bootstrapped) {
           for (const t of data) {
@@ -143,26 +127,19 @@ export function useFillNotifications() {
         }
 
         // Sort oldest-first so notifications appear chronologically
-        const sorted = [...data].sort(
-          (a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0),
-        );
+        const sorted = [...data].sort((a, b) => a.timestamp - b.timestamp);
         for (const t of sorted) {
           const id = t.transactionHash;
           if (!id || seenIdsRef.current.has(id)) continue;
           seenIdsRef.current.add(id);
 
-          const sideLabel = t.side ?? "Fill";
           const outcomeLabel =
             t.outcome ??
             (t.outcomeIndex === 0 ? "Yes" : t.outcomeIndex === 1 ? "No" : "");
-          const price = (t.price ?? 0).toFixed(3);
-          const usdc =
-            t.sizeUsdc != null
-              ? t.sizeUsdc
-              : (t.size ?? 0) * (t.price ?? 0);
-          const title = `${sideLabel} ${outcomeLabel} @ $${price}`;
+          const usdc = t.size * t.price;
+          const title = `${t.side} ${outcomeLabel} @ $${t.price.toFixed(3)}`;
           const body = `${t.title ?? "Polymarket fill"} · $${usdc.toFixed(2)} filled`;
-          const targetUrl = t.slug ? `/markets/${t.slug}` : "/activity";
+          const targetUrl = "/activity"; // lists this trade, with a link to its market
 
           // Record in the in-app inbox so users can scroll back through
           // recent fills from the bell dropdown, even if they dismissed
@@ -173,7 +150,7 @@ export function useFillNotifications() {
             title,
             body,
             url: targetUrl,
-            ts: (t.timestamp ?? Math.floor(Date.now() / 1000)) * 1000,
+            ts: (t.timestamp || Math.floor(Date.now() / 1000)) * 1000,
           });
 
           // Prefer the service worker — required for iOS Safari, survives
@@ -203,17 +180,17 @@ export function useFillNotifications() {
               icon: "/logo.png",
               badge: "/icon.svg",
             });
-            if (t.slug) {
-              n.onclick = () => {
-                window.focus();
-                window.location.href = targetUrl;
-                n.close();
-              };
-            }
+            n.onclick = () => {
+              window.focus();
+              window.location.href = targetUrl;
+              n.close();
+            };
           } catch {
             // Some browsers block Notification construction in odd contexts; swallow.
           }
         }
+      } catch {
+        // Polymarket didn't answer; the next poll tries again.
       } finally {
         if (!cancelled) timer = setTimeout(poll, POLL_MS);
       }

@@ -12,18 +12,16 @@ type Props = {
   marketId: string;
   slug: string;
   question: string;
-  /** Whether this market has a live, machine-readable trigger. Deferred
-   *  markets (UMA / unwired on-chain) have no distance to watch, so the
-   *  button is disabled with an explanatory tooltip. */
+  /** Whether the market settles on a price we follow. Other markets have no
+   *  distance to watch, so their button is off and says why. */
   live: boolean;
   thresholdPct?: number;
 };
 
 /**
- * Trigger Radar toggle. Arms/disarms a "near trigger" alert for one market.
- * When armed, the global watcher (useTriggerAlertsWatcher) notifies the user
- * once the market's distance-to-trigger enters the band or it resolves —
- * distance being the signal no competing screener computes.
+ * Turns a price alert on or off for one market. useTriggerAlertsWatcher then
+ * reports when the price comes near the market's line or reaches it, for as long
+ * as Auspex is open in a tab.
  */
 export function TriggerAlertButton({
   marketId,
@@ -39,7 +37,7 @@ export function TriggerAlertButton({
     return (
       <span
         className="inline-flex h-7 items-center gap-1 rounded-md border border-border-strong bg-surface px-2 text-[11px] font-medium text-muted-2 opacity-60"
-        title="This market has no live machine-readable trigger to watch (resolves via UMA or unwired on-chain queries)."
+        title="Alerts follow the price a market settles on. This market doesn't settle on one."
       >
         <Bell className="h-3 w-3" aria-hidden="true" />
         Alert
@@ -50,12 +48,12 @@ export function TriggerAlertButton({
   function toggle() {
     if (armed) {
       remove(marketId);
-      toast.success("Trigger alert removed.", { duration: 3000 });
+      toast.success("Alert removed.", { duration: 3000 });
       return;
     }
     add({ marketId, slug, question, thresholdPct, createdAt: Date.now() });
     toast.success(
-      `Alert set — we'll ping you when this gets within ${thresholdPct}% of triggering.`,
+      `Alert set. You'll hear when the price is within ${thresholdPct}% of the line, as long as Auspex is open in a tab.`,
       { duration: 5000 },
     );
     // Best-effort: ask for browser-notification permission so the alert can
@@ -75,8 +73,8 @@ export function TriggerAlertButton({
       aria-pressed={armed}
       title={
         armed
-          ? "Remove trigger alert"
-          : `Alert me when this market gets within ${thresholdPct}% of triggering`
+          ? "Remove the alert"
+          : `Alert me when the price is within ${thresholdPct}% of the line`
       }
       className={cn(
         "inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium",

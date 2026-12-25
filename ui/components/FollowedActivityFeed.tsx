@@ -113,11 +113,10 @@ function Row({
   // Auspex (crypto) markets resolve to a snapshot slug; non-crypto markets a
   // followed wallet trades don't, and must not deep-link into /markets/[slug].
   const auspexSlug = entry?.slug || null;
-  const canCopy = trade.side === "BUY" && !!auspexSlug && !!trade.outcome;
-  // Same color rule as WhaleFeedStream: bullish flow on YES → emerald.
-  const bullish =
-    (trade.side === "BUY" && trade.outcome?.toLowerCase() === "yes") ||
-    (trade.side === "SELL" && trade.outcome?.toLowerCase() === "no");
+  const canCopy =
+    trade.side === "BUY" && !!auspexSlug && trade.outcomeIndex != null;
+  // Same color rule as WhaleFeedStream: buying Yes or Up is green.
+  const bullish = (trade.side === "BUY") === (trade.outcomeIndex === 0);
   const tone = bullish ? "text-emerald-300" : "text-rose-300";
   const sideRing = bullish
     ? "bg-emerald-500/15 ring-emerald-400/40 text-emerald-200"
@@ -156,11 +155,11 @@ function Row({
         </a>
       ) : trade.slug ? (
         <a
-          href={`https://polymarket.com/event/${trade.slug}`}
+          href={`https://polymarket.com/market/${trade.slug}`}
           target="_blank"
           rel="noopener noreferrer"
           className="min-w-0 w-full md:w-auto md:flex-1 truncate text-muted hover:text-foreground hover:underline"
-          title={`${trade.title ?? "Market"} — not a crypto market; opens on Polymarket`}
+          title={`${trade.title ?? "Market"} (opens on Polymarket)`}
         >
           {trade.title ?? "—"}
         </a>
@@ -174,9 +173,9 @@ function Row({
       </span>
       {canCopy ? (
         <a
-          href={`/markets/${auspexSlug}?copy=${trade.outcome!.toLowerCase()}`}
+          href={`/markets/${auspexSlug}?copy=${trade.outcomeIndex === 0 ? "yes" : "no"}`}
           className="shrink-0 inline-flex items-center gap-1 rounded-md border border-accent/40 bg-accent/10 px-1.5 py-0.5 text-[10px] font-semibold text-accent hover:bg-accent/20"
-          title={`Open a Buy ${trade.outcome} ticket on this market`}
+          title={`Open the order form to buy ${trade.outcome ?? "the same outcome"}`}
         >
           <Copy className="h-2.5 w-2.5" aria-hidden="true" />
           Copy

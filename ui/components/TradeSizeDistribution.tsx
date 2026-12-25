@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import {
   Bar,
   BarChart,
@@ -11,12 +11,10 @@ import {
   YAxis,
 } from "recharts";
 import { Activity } from "lucide-react";
-import { polymarketMarketWs } from "@/lib/polymarketWs";
+import { useMarketTrades } from "@/lib/useMarketTrades";
 import { fmtUSDCompact } from "@/lib/format";
 
 const fmtCompactUSD = fmtUSDCompact;
-
-const MAX_SAMPLES = 500;
 
 // Notional-size buckets in USDC. Edges chosen so the most common Polymarket
 // fills (~$5–$200 retail) get separated from the rarer-but-significant
@@ -37,72 +35,27 @@ const BAR_COLOURS = [
   "#f59e0b", // $5k+ — whale
 ];
 
-type Sample = {
-  id: string;
-  notionalUsd: number;
-  timestampMs: number;
-};
-
 type Props = {
+  conditionId: string | null;
   tokenYes: string | null;
   tokenNo: string | null;
 };
 
 /**
- * Live histogram of fill sizes for this market — answers "is the activity
- * here mostly retail or are there meaningful whales?". Subscribes to the
- * same WS `last_trade_price` feed the recent-trades ticker uses, so it
- * costs no extra connection. Accumulates fills as they print, capped at
- * MAX_SAMPLES; the page lifespan is typically minutes so the cap is rarely
- * hit. Empty state is honest: a quiet market produces an empty histogram.
- *
- * The ref-counted singleton lets the market detail page mount this
- * alongside RecentTradesView and OrderBookView with zero extra WS overhead.
+ * Histogram of fill sizes for this market — answers "is the activity here mostly
+ * retail or are there meaningful whales?". Covers the same fills as the
+ * recent-trades panel: the latest 200, plus new ones as they happen.
  */
-export function TradeSizeDistribution({ tokenYes, tokenNo }: Props) {
-  const [samples, setSamples] = useState<Sample[]>([]);
-
-  const depKey = useMemo(
-    () => [tokenYes ?? "", tokenNo ?? ""].join("|"),
-    [tokenYes, tokenNo],
-  );
-
-  useEffect(() => {
-    const ids = [tokenYes, tokenNo].filter((x): x is string => !!x);
-    if (ids.length === 0) {
-      setSamples([]);
-      return;
-    }
-    setSamples([]);
-    const unsub = polymarketMarketWs.subscribe(ids, {
-      onLastTrade: (e) => {
-        const price = parseFloat(e.price as string);
-        const size = parseFloat(e.size as string);
-        if (!isFinite(price) || !isFinite(size) || size <= 0) return;
-        const tsRaw = e.timestamp as string | undefined;
-        const tsNum = tsRaw ? parseFloat(tsRaw) : NaN;
-        const tsMs = isFinite(tsNum)
-          ? tsNum > 1e12
-            ? tsNum
-            : tsNum * 1000
-          : Date.now();
-        const sample: Sample = {
-          id: `${tsMs}-${e.asset_id ?? ""}-${e.side ?? ""}`,
-          notionalUsd: price * size,
-          timestampMs: tsMs,
-        };
-        setSamples((prev) => {
-          if (prev.length > 0 && prev[0].id === sample.id) return prev;
-          const next = [sample, ...prev];
-          return next.length > MAX_SAMPLES
-            ? next.slice(0, MAX_SAMPLES)
-            : next;
-        });
-      },
-    });
-    return unsub;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [depKey]);
+export function TradeSizeDistribution({
+  conditionId,
+  tokenYes,
+  tokenNo,
+}: Props) {
+  const {
+    trades: samples,
+    loading,
+    error,
+  } = useMarketTrades({ conditionId, tokenYes, tokenNo });
 
   const buckets = useMemo(() => {
     const counts = BUCKETS.map(() => 0);
@@ -139,14 +92,18 @@ export function TradeSizeDistribution({ tokenYes, tokenNo }: Props) {
         </h3>
         <span className="text-[10px] text-muted-2">
           {totalFills === 0
-            ? "watching for fills…"
+            ? ""
             : `${totalFills} fill${totalFills === 1 ? "" : "s"} · ${fmtCompactUSD(totalUsd)} volume`}
         </span>
       </div>
 
       {totalFills === 0 ? (
         <div className="grid h-32 place-items-center text-[11px] text-muted-2">
-          Live — distribution fills in as trades print.
+          {loading
+            ? "Loading trades…"
+            : error
+              ? "Couldn't load earlier trades. New ones will be counted here."
+              : "No trades yet."}
         </div>
       ) : (
         <div className="h-32">

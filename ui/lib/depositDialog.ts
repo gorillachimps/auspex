@@ -1,18 +1,20 @@
 "use client";
 
-/**
- * Cross-component trigger for the "Connect your trading account" dialog
- * (DepositWalletDialog), which is owned by ConnectButton in the top nav.
- *
- * Any no-funder surface — the portfolio empty state, the order-ticket blocker,
- * a screener nudge — can call openDepositDialog() to pop it inline instead of
- * telling the user to go hunt for the Connect menu themselves. ConnectButton
- * listens for the event and opens its dialog. Fixes the U-1 onboarding
- * dead-end from the architecture review.
- */
-export const OPEN_DEPOSIT_DIALOG_EVENT = "auspex:open-deposit-dialog";
+// Opens the two account dialogs from anywhere. Both belong to ConnectButton in
+// the header, which listens for these events. It asks for a wallet first when
+// none is connected, and for a Polymarket account before money can be added.
 
+export const OPEN_DEPOSIT_DIALOG_EVENT = "auspex:open-deposit-dialog";
+export const OPEN_FUNDS_DIALOG_EVENT = "auspex:open-funds-dialog";
+
+/** Connect a wallet, or link its Polymarket account. */
 export function openDepositDialog() {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new CustomEvent(OPEN_DEPOSIT_DIALOG_EVENT));
+}
+
+/** Add money to the linked Polymarket account. */
+export function openFundsDialog() {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent(OPEN_FUNDS_DIALOG_EVENT));
 }

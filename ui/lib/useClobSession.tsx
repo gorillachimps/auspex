@@ -10,13 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { usePrivy, useWallets } from "@privy-io/react-auth";
-import {
-  createPublicClient,
-  createWalletClient,
-  custom,
-  http,
-  type WalletClient,
-} from "viem";
+import { createWalletClient, custom, type WalletClient } from "viem";
 import { polygon } from "viem/chains";
 import type { ClobClient } from "@polymarket/clob-client-v2";
 import { toast } from "sonner";
@@ -27,13 +21,14 @@ import {
   writeFunderAddress,
   FUNDER_CHANGED_EVENT,
 } from "./polymarket";
-import { isPrivyConfigured, POLYGON_RPC_URL } from "./env-client";
-import { findPolymarketProxy } from "./findPolymarketProxy";
+import { isPrivyConfigured } from "./env-client";
+import { polygonReadClient } from "./polygonClient";
+import { findAccounts } from "./polymarketAccounts";
 import { classifyProxy } from "./polymarketDerive";
 
 export type ClobSessionStatus =
   | "disabled" // Privy not configured
-  | "loading" // Privy initialising
+  | "loading" // Privy initialising, or the wallet being prepared
   | "unconnected" // No wallet connected
   | "linking" // Wallet connected, auto-detecting Polymarket account
   | "no-funder" // Connected, auto-detect failed or returned no proxy
@@ -47,16 +42,14 @@ export type ClobSession = {
   signerAddress: `0x${string}` | null;
   funderAddress: `0x${string}` | null;
   /** On-chain deployment state of funderAddress. true = bytecode confirmed;
-   *  false = derivable but NOT deployed; null = unknown/unchecked/RPC error.
-   *  Fund-movement surfaces (bridge/onramp) MUST require `=== true` before
-   *  routing USDC — a cached funder is only CREATE2-checked, not deployment-
-   *  checked, and sending to an undeployed proxy strands the funds. */
+   *  false = derivable but NOT deployed; null = not known yet. Everything that
+   *  adds funds MUST require `=== true`: a cached funder is only
+   *  CREATE2-checked, and money sent to an undeployed account is stranded. */
   funderDeployed: boolean | null;
   client: ClobClient | null;
+  /** Signs with the connected wallet, on Polygon. */
+  walletClient: WalletClient | null;
   error: string | null;
-  /** Refresh the wallet/funder/creds detection. Call after the user updates
-   *  their deposit wallet via DepositWalletDialog. */
-  refresh: () => void;
   /** Derive CLOB credentials on demand. Call this just-in-time from
    *  components that actually need to sign / read authenticated endpoints
    *  (order placement, allowance update, /portfolio balance). Returns the
@@ -71,29 +64,24 @@ const DISABLED: ClobSession = {
   funderAddress: null,
   funderDeployed: null,
   client: null,
+  walletClient: null,
   error: null,
-  refresh: () => {},
   ensureClient: () =>
     Promise.reject(new Error("Privy not configured — trading disabled")),
 };
 
 const ClobSessionContext = createContext<ClobSession>(DISABLED);
 
-// Read-only Polygon client for confirming a funder is actually deployed on
-// chain (see funderDeployed). Module-scoped so it's shared across the app.
-const polygonReadClient = createPublicClient({
-  chain: polygon,
-  transport: http(POLYGON_RPC_URL),
-});
+/** How long to wait before asking Polygon again after a failed check. */
+const DEPLOYMENT_RETRY_MS = 10_000;
 
 /**
  * Read the cached funder, but ONLY trust it if it is still CREATE2-derivable
  * from the connected EOA. localStorage is attacker-influenceable (shared
- * machine / XSS) and the funder flows straight into bridge/onramp recipient
- * fields — so a poisoned, non-derivable entry must be dropped here, before it
- * can ever be funded. This is the SEC-1 CREATE2 guard applied to the cache, not
- * just the manual-paste path. Legit funders always pass (find-proxy only ever
- * returns deriveCandidates addresses, which classifyProxy matches).
+ * machine / XSS) and the funder decides where deposits go, so a poisoned,
+ * non-derivable entry must be dropped here, before it can ever be funded. Legit
+ * funders always pass: findAccounts only returns addresses that classifyProxy
+ * matches.
  */
 function readTrustedFunder(eoa: `0x${string}`): `0x${string}` | null {
   const cached = readFunderAddress(eoa);
@@ -113,101 +101,99 @@ function useClobSessionState(): ClobSession {
   const wallet = wallets[0];
 
   const [walletClient, setWalletClient] = useState<WalletClient | null>(null);
+  /** Why the wallet couldn't be prepared, and how often that was tried again. */
+  const [walletError, setWalletError] = useState<string | null>(null);
+  const [walletRetries, setWalletRetries] = useState(0);
   const [funder, setFunder] = useState<`0x${string}` | null>(null);
   const [client, setClient] = useState<ClobClient | null>(null);
   const [status, setStatus] = useState<ClobSessionStatus>("loading");
   const [error, setError] = useState<string | null>(null);
-  const [refreshTick, setRefreshTick] = useState(0);
-  /** "linking" while the EOA's Polymarket proxy is being auto-detected, before
-   *  we either find one (→ funder is set silently) or give up (→ status moves
-   *  to "no-funder" and the DepositWalletDialog manual-entry path is offered). */
+  /** The wallet whose Polymarket account is being looked up right now. Its
+   *  status is "linking" until an account is saved or the lookup gives up. */
   const [linkingForEoa, setLinkingForEoa] = useState<string | null>(null);
-  /** Per-EOA flag so we don't re-attempt auto-detect after a single failure. */
+  /** Wallets already looked up since the page loaded. */
   const autoLinkAttempted = useRef<Set<string>>(new Set());
 
-  const refresh = useMemo(
-    () => () => {
-      setRefreshTick((t) => t + 1);
-    },
-    [],
-  );
-
-  // Resolve the funder address whenever the connected EOA changes (or on refresh).
+  // Resolve the funder address whenever the connected EOA changes.
   useEffect(() => {
     if (!eoa) {
       setFunder(null);
       return;
     }
     setFunder(readTrustedFunder(eoa));
-  }, [eoa, refreshTick]);
+  }, [eoa]);
 
   // Confirm the funder is actually deployed on-chain. A cached funder is only
   // CREATE2-derivation-checked (readTrustedFunder), NOT deployment-checked, so
-  // this is the guard that fund-movement surfaces gate on. Fail-closed: any
-  // error leaves funderDeployed null (unconfirmed → bridging stays blocked),
-  // but the funder itself is kept so trading/position reads still work.
+  // this is the guard that everything that adds funds relies on. While the
+  // check fails, funderDeployed stays null (adding funds stays blocked) and it
+  // is tried again; the funder itself is kept, so trading still works.
   const [funderDeployed, setFunderDeployed] = useState<boolean | null>(null);
   useEffect(() => {
     if (!funder) {
       setFunderDeployed(null);
       return;
     }
+    const address = funder;
     let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | null = null;
     setFunderDeployed(null);
-    polygonReadClient
-      .getCode({ address: funder })
-      .then((code) => {
+    async function check() {
+      try {
+        const code = await polygonReadClient.getCode({ address });
         if (!cancelled) setFunderDeployed(!!code && code !== "0x");
-      })
-      .catch(() => {
-        if (!cancelled) setFunderDeployed(null);
-      });
+      } catch {
+        if (!cancelled) retry = setTimeout(check, DEPLOYMENT_RETRY_MS);
+      }
+    }
+    check();
     return () => {
       cancelled = true;
+      if (retry) clearTimeout(retry);
     };
   }, [funder]);
 
-  // Auto-link: when a wallet connects and has no cached funder, derive their
-  // Polymarket account via /api/find-proxy (deterministic CREATE2 + on-chain
-  // deployment check) and save it silently — no dialog, no extra click. This is
-  // the happy path for everyone who already has a Polymarket account, of any
-  // type (Safe / Magic proxy / Deposit Wallet).
-  //
-  // Falls through to the dialog only when find-proxy returns nothing (a
-  // brand-new wallet with no account yet) or on any network failure (fail open).
+  // Auto-link: when a wallet connects and no account is saved for it, find the
+  // Polymarket accounts it owns and save the one that holds the most, without a
+  // dialog. The dialog takes over when there is no account yet, when the lookup
+  // fails, or when it can't tell which of several accounts is in use.
+  const connected = useRef<string | null>(null);
   useEffect(() => {
-    if (!eoa || !walletClient) return;
-    if (funder) return; // cached funder; nothing to auto-detect
+    connected.current = authenticated ? (eoa ?? null) : null;
+  }, [authenticated, eoa]);
+  useEffect(() => {
+    if (!authenticated || !eoa) return;
     if (autoLinkAttempted.current.has(eoa)) return; // already tried this session
+    if (readTrustedFunder(eoa)) return; // one is saved already
     autoLinkAttempted.current.add(eoa);
-
-    let cancelled = false;
     setLinkingForEoa(eoa);
 
     (async () => {
       try {
-        const lookup = await findPolymarketProxy(eoa);
-        if (cancelled) return;
-        if (!lookup.proxy) return; // no deployed account derived → no-funder
-
-        // find-proxy derives this address from the connected EOA and confirms
-        // it's deployed on-chain, so it's guaranteed to be this wallet's
-        // account — save it silently.
-        writeFunderAddress(eoa, lookup.proxy);
+        const lookup = await findAccounts(eoa);
+        if (lookup.status !== "found" || !lookup.certain) return;
+        // The user may have picked one in the dialog in the meantime.
+        if (readTrustedFunder(eoa)) return;
+        const { address } = lookup.accounts[0];
+        writeFunderAddress(eoa, address);
+        if (connected.current !== eoa) return;
         toast.success(
-          `Linked your Polymarket account ${lookup.proxy.slice(0, 6)}…${lookup.proxy.slice(-4)}`,
+          `Linked your Polymarket account ${address.slice(0, 6)}…${address.slice(-4)}`,
+          lookup.accounts.length > 1
+            ? {
+                description:
+                  "This wallet has more than one. You can switch in the wallet menu.",
+                duration: 8000,
+              }
+            : undefined,
         );
       } catch {
-        // any error → silent fail; user gets the manual dialog
+        // The dialog offers another try.
       } finally {
-        if (!cancelled) setLinkingForEoa((curr) => (curr === eoa ? null : curr));
+        setLinkingForEoa((curr) => (curr === eoa ? null : curr));
       }
     })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [eoa, walletClient, funder]);
+  }, [authenticated, eoa]);
 
   // Pick up funder writes from any component or other tab without waiting for
   // a page reload. Both same-tab (CustomEvent) and cross-tab (StorageEvent).
@@ -229,43 +215,72 @@ function useClobSessionState(): ClobSession {
     };
   }, [eoa]);
 
-  // Build a viem WalletClient from Privy's EIP-1193 provider. Before we hand
-  // back the client, force the wallet onto Polygon (chainId 137) — Polymarket
-  // V2's signing path embeds chainId 137 in the EIP-712 domain and will reject
-  // signatures produced on any other chain. Privy will surface the standard
-  // wallet_switchEthereumChain prompt if the user is on a different network.
+  // Build a viem WalletClient from the wallet's EIP-1193 provider. Polymarket's
+  // signatures name Polygon, and wallets refuse to sign them while they are on
+  // another network, so ask for Polygon now and check again before each one.
+  //
+  // Privy hands out a new `wallet` object whenever the wallet changes network.
+  // That must not start this over: while the user sends a deposit from another
+  // network, it would pull the wallet back to Polygon and drop the session.
+  const walletRef = useRef(wallet);
+  useEffect(() => {
+    walletRef.current = wallet;
+  }, [wallet]);
+  const walletKey = wallet
+    ? [
+        wallet.address,
+        wallet.walletClientType,
+        wallet.connectorType,
+        wallet.connectedAt,
+      ].join(":")
+    : null;
   useEffect(() => {
     let cancelled = false;
     setWalletClient(null);
-    if (!wallet || !eoa) return;
+    setWalletError(null);
+    const current = walletRef.current;
+    if (!walletKey || !current || !eoa) return;
     (async () => {
       try {
         try {
-          await wallet.switchChain(polygon.id);
+          await current.switchChain(polygon.id);
         } catch (switchErr) {
           // eslint-disable-next-line no-console
           console.warn("[auspex] wallet.switchChain failed:", switchErr);
         }
         if (cancelled) return;
-        const provider = await wallet.getEthereumProvider();
+        const provider = await current.getEthereumProvider();
         if (cancelled) return;
         const wc = createWalletClient({
           account: eoa,
           chain: polygon,
-          transport: custom(provider),
+          transport: custom({
+            async request(args: { method: string; params?: unknown[] }) {
+              if (args.method.startsWith("eth_signTypedData")) {
+                try {
+                  // Does nothing when the wallet is on Polygon already.
+                  await current.switchChain(polygon.id);
+                } catch (e) {
+                  // Declined. Any other failure means the wallet can't switch
+                  // by itself; it may still sign.
+                  if ((e as { code?: number }).code === 4001) throw e;
+                }
+              }
+              return provider.request(args);
+            },
+          }),
         });
         if (!cancelled) setWalletClient(wc);
       } catch (e) {
         if (!cancelled) {
-          setError((e as Error).message);
-          setStatus("error");
+          setWalletError((e as Error).message || "The wallet didn't answer.");
         }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [wallet, eoa]);
+  }, [walletKey, eoa, walletRetries]);
 
   // Compute status declaratively from the upstream state. No longer triggers
   // CLOB credential derivation on its own — that's lazy, behind `ensureClient`.
@@ -274,8 +289,14 @@ function useClobSessionState(): ClobSession {
       setStatus("loading");
       return;
     }
-    if (!authenticated || !eoa || !walletClient) {
+    if (!authenticated || !eoa) {
       setStatus("unconnected");
+      setClient(null);
+      return;
+    }
+    if (!walletClient) {
+      setStatus(walletError ? "error" : "loading");
+      setError(walletError);
       setClient(null);
       return;
     }
@@ -301,7 +322,16 @@ function useClobSessionState(): ClobSession {
       if (prev === "deriving") return prev;
       return "linked";
     });
-  }, [ready, authenticated, eoa, walletClient, funder, refreshTick, linkingForEoa, client]);
+  }, [
+    ready,
+    authenticated,
+    eoa,
+    walletClient,
+    walletError,
+    funder,
+    linkingForEoa,
+    client,
+  ]);
 
   // Promise-based ensureClient. Returns the cached client when one is already
   // available, otherwise runs the derivation + build sequence and caches the
@@ -318,6 +348,10 @@ function useClobSessionState(): ClobSession {
     () => async (): Promise<ClobClient> => {
       if (client) return client;
       if (deriveInFlight.current) return deriveInFlight.current;
+      if (walletError) {
+        setWalletRetries((n) => n + 1);
+        throw new Error(walletError);
+      }
       if (!walletClient || !eoa || !funder) {
         throw new Error(
           "Cannot authenticate — connect a wallet and link your Polymarket account first.",
@@ -382,18 +416,19 @@ function useClobSessionState(): ClobSession {
       deriveInFlight.current = promise;
       return promise;
     },
-    [walletClient, eoa, funder, client],
+    [walletClient, walletError, eoa, funder, client],
   );
 
-  // Reset the cached client whenever the connecting wallet changes, the
-  // funder changes, or refresh is called. This forces a fresh derive on the
-  // next ensureClient call — matters when the user switches wallets mid-session.
-  // Bumping deriveGen invalidates any derivation still in flight.
+  // Reset the cached client whenever the connecting wallet or the funder
+  // changes. This forces a fresh derive on the next ensureClient call — matters
+  // when the user switches wallets mid-session. Bumping deriveGen invalidates
+  // any derivation still in flight, so the status must not wait for it either.
   useEffect(() => {
     setClient(null);
     deriveInFlight.current = null;
     deriveGen.current += 1;
-  }, [walletClient, funder, refreshTick]);
+    setStatus((prev) => (prev === "deriving" ? "linked" : prev));
+  }, [walletClient, funder]);
 
   return useMemo(
     () => ({
@@ -402,11 +437,20 @@ function useClobSessionState(): ClobSession {
       funderAddress: funder,
       funderDeployed,
       client,
+      walletClient,
       error,
-      refresh,
       ensureClient,
     }),
-    [status, eoa, funder, funderDeployed, client, error, refresh, ensureClient],
+    [
+      status,
+      eoa,
+      funder,
+      funderDeployed,
+      client,
+      walletClient,
+      error,
+      ensureClient,
+    ],
   );
 }
 

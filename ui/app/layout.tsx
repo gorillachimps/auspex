@@ -17,7 +17,7 @@ export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: "Auspex — crypto bets, sorted by signal",
   description:
-    "Crypto prediction markets scored by how close they are to triggering. Distance-to-trigger and Clarity scores at a glance.",
+    "Every open crypto market on Polymarket in one table: current odds, live Binance prices and how far each price is from the level that decides the market.",
   manifest: "/manifest.webmanifest",
 };
 

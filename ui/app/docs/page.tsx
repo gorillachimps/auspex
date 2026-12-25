@@ -5,7 +5,7 @@ import { Footer } from "@/components/Footer";
 export const metadata: Metadata = {
   title: "Docs · Auspex",
   description:
-    "How Auspex scores Polymarket crypto markets — Clarity, distance to trigger, families, and data sources.",
+    "What the Auspex screener shows for Polymarket's crypto markets: distance to the line, flip score, market types, fees and where the data comes from.",
 };
 
 export default function DocsPage() {
@@ -16,177 +16,175 @@ export default function DocsPage() {
         <div className="mx-auto max-w-3xl px-4 py-10">
           <h1 className="text-3xl font-semibold tracking-tight">Docs</h1>
           <p className="mt-2 text-sm text-muted">
-            How the screener computes its scores and where the data comes from.
-            Fair warning: this is informational, not financial advice.
+            What the numbers in the screener mean and where they come from. This
+            is information, not financial advice.
           </p>
 
-          <Section id="signal" title="What makes Auspex different">
+          <Section id="signal" title="What Auspex shows">
             <p>
-              Most prediction-market sites just show you the odds. Auspex
-              also checks the actual data each market settles on:{" "}
-              <strong className="text-foreground">
-                the live Binance price, the on-chain treasury, the launch
-                timestamp — whatever the market&apos;s rules point to
-              </strong>{" "}
-              — and shows you how close that data is to triggering YES.
+              Every open crypto market on Polymarket, with its current odds.
+              About a quarter of them settle on a Binance price, and they make up
+              about half of all trading. For those, Auspex also follows the
+              price itself and shows how far it is from the level that decides
+              the market.
             </p>
-            <p className="mt-3">
-              Example: &quot;Will Bitcoin hit $150k by June 30, 2026?&quot;
-              resolves YES if Binance BTC/USDT ever closes at or above
-              $150,000 before the deadline. Auspex reads the current BTC
-              price, computes the gap to $150k, and shows that{" "}
-              <em>distance</em>{" "}next to the market&apos;s implied odds. Your
-              edge isn&apos;t our forecast — it&apos;s the gap between what
-              the market thinks and what the data says.
-            </p>
-          </Section>
-
-          <Section id="rc" title="Clarity score">
             <p>
-              A 0–100 score of how clearly a market will resolve. Higher =
-              cleaner read on YES or NO. We mix three things:
-            </p>
-            <ul className="mt-3 space-y-1 text-sm">
-              <li>
-                <strong className="text-foreground">Distance (55%)</strong> —
-                how close the live value is to triggering. A market two
-                percent from the line scores much higher than one that needs
-                a 20% move.
-              </li>
-              <li>
-                <strong className="text-foreground">Time pressure (30%)</strong>{" "}
-                — how soon the market closes. Less than a day to deadline
-                scores at the top; a year out scores at the bottom.
-              </li>
-              <li>
-                <strong className="text-foreground">Volume (15%)</strong> —
-                how active the market is. We penalise ghost-town markets
-                where the odds aren&apos;t backed by real trading.
-              </li>
-            </ul>
-            <p className="mt-3">
-              Only scored for markets we can auto-check (currently Binance
-              spot-price markets). Subjective markets that resolve via
-              Polymarket&apos;s own judgment show <code>—</code> in the
-              Clarity column.
+              Example: “Will Bitcoin reach $60,000 in December?” resolves YES as
+              soon as Binance BTC/USDT trades at $60,000 before the month ends.
+              With Bitcoin at $50,000, the Distance column shows ↑ 20%. You can
+              compare that with the odds and decide whether they make sense.
             </p>
           </Section>
 
           <Section id="delta" title="Distance">
             <p>
-              How far the live value still has to move to reach the trigger
-              that flips the market to YES.{" "}
-              <span className="text-emerald-300">Positive</span> means the
-              trigger hasn&apos;t been hit yet — the number is the move still
-              required (a rise for &quot;above&quot; markets, a fall for
-              &quot;dip&quot; markets).{" "}
-              <span className="text-rose-300">Negative</span> means the value
-              is already past the line. Smaller = closer to triggering.
+              How far the price still has to move for YES, as a share of the
+              current price.
             </p>
-            <p className="mt-3">
-              The bar visualises both halves: green = how close we are, red =
-              how far is still left. A ✓ <em>triggered</em>{" "}pill replaces
-              the bar once the trigger has been crossed at any point in the
-              market&apos;s history.
+            <ul className="space-y-1">
+              <li>
+                <Term>↑ 5%</Term>: it has to rise 5%. <Term>↓ 5%</Term>: it has
+                to fall 5%.
+              </li>
+              <li>
+                <Term>above by 3%</Term>, <Term>below by 3%</Term> or{" "}
+                <Term>in range</Term>: the price is on the YES side now, but only
+                the price at the end counts, so this can still change.
+              </li>
+              <li>
+                <Term>✓ triggered</Term>: the level was reached in a market where
+                any touch counts. YES is decided, and Polymarket still has to pay
+                it out.
+              </li>
+            </ul>
+            <p>
+              Two kinds of price market look alike. “Reach”, “hit” and “dip to”
+              markets are decided by the first trade at the level. “Above” and
+              “between” markets are decided by one price at a fixed moment,
+              usually noon in New York. The market’s page says which kind it is.
             </p>
-            <p className="mt-3">
-              Click the Distance column header to sort closest-first — a fast
-              way to spot markets where the live data and the market odds
-              disagree sharply.
+          </Section>
+
+          <Section id="rc" title="Flip score">
+            <p>
+              0 to 100: how easily the outcome can still change. It says nothing
+              about which side will win. It combines:
+            </p>
+            <ul className="space-y-1">
+              <li>
+                <Term>Distance (55%)</Term>: the closer the price is to the line,
+                on either side, the higher the score.
+              </li>
+              <li>
+                <Term>Time left (30%)</Term>: highest on the last day, lowest
+                when the end is more than three months away.
+              </li>
+              <li>
+                <Term>Volume (15%)</Term>: higher for markets with more trading.
+              </li>
+            </ul>
+            <p>
+              Only price markets have a score. Once a market is decided, the
+              score is gone.
             </p>
           </Section>
 
           <Section id="families" title="Market types">
-            <p>
-              Every market gets tagged with one of six types based on what its
-              rules look like. The chip row above the table filters by type.
-            </p>
-            <dl className="mt-4 space-y-3 text-sm">
+            <p>The chips above the table filter by type.</p>
+            <dl className="space-y-3 text-sm">
               <Family
                 label="Price"
-                ratio="51% of crypto volume"
-                desc="Crypto price hits a target by a date (e.g. BTC ≥ $150k). Auto-checked against Binance spot."
+                desc="A coin reaches a level, or is above, below or between levels at a set time. Auspex follows the Binance price these settle on."
+              />
+              <Family
+                label="Up/Down"
+                desc="Short markets on whether a coin is higher at the end of a window of minutes or hours. They settle on Chainlink’s average price, which Auspex doesn’t follow."
               />
               <Family
                 label="Launch"
-                ratio="21%"
-                desc="A new token's value at launch — e.g. 'FDV above $500M one day after launch'. We can't auto-check these yet."
+                desc="Whether a project launches a token, and what the token is worth a day later. There is no number to follow before the launch."
               />
               <Family
                 label="Holdings"
-                ratio="<1%"
-                desc="Something a known entity holds changes — e.g. 'MicroStrategy sells any Bitcoin'. Currently checked manually."
+                desc="Whether a known holder buys or sells, for example “MicroStrategy sells any Bitcoin”. Settled on what is seen on-chain or announced."
               />
               <Family
                 label="Sale"
-                ratio="5%"
-                desc="A public sale of a token reaches some milestone. Currently checked manually."
+                desc="Whether a public token sale raises a certain amount."
               />
               <Family
                 label="Subjective"
-                ratio="11%"
-                desc="Polymarket's own judgment calls the outcome (editorial / political claims). No automated check possible — never scored."
+                desc="Decided on what credible news reports say."
               />
               <Family
                 label="Other"
-                ratio="rest"
-                desc="Rules our parser couldn't structure. Shown for completeness; read the source rule carefully."
+                desc="Everything whose rules Auspex can’t read automatically. The exact rules are on Polymarket."
               />
             </dl>
-            <p className="mt-3 text-xs text-muted">
-              About 92% of crypto market volume falls into types we can
-              auto-check.
-            </p>
           </Section>
 
           <Section id="sources" title="Where the data comes from">
-            <ul className="space-y-1 text-sm">
+            <ul className="space-y-1">
               <li>
-                <strong className="text-foreground">Markets, odds, order books</strong>:
-                Polymarket — snapshot refreshed every couple of hours, with live
-                prices overlaid on top per-request.
+                <Term>Odds and order books</Term>: straight from Polymarket. The
+                odds in the table refresh every minute, those of the busiest
+                markets at once.
               </li>
               <li>
-                <strong className="text-foreground">Crypto prices</strong>:
-                Binance public price feeds (CryptoCompare as a backup).
+                <Term>Coin prices</Term>: Binance, refreshed every minute.
               </li>
               <li>
-                <strong className="text-foreground">Market rules</strong>:
-                parsed from each Polymarket market&apos;s own rules text.
+                <Term>The list of markets</Term>: read from Polymarket several
+                times a day. A new market usually appears within a few hours,
+                sometimes only the next day.
+              </li>
+              <li>
+                <Term>Levels and rules</Term>: read automatically from each
+                market’s own rules text. Mistakes are possible, so check the
+                rules on Polymarket before a large trade.
               </li>
             </ul>
-            <p className="mt-3 text-xs text-muted">
-              The screener data is also available as JSON at{" "}
-              <a href="/api" className="text-accent hover:underline">/api</a>
-              {" "}— same shape the table uses, free, no auth required.
-            </p>
-          </Section>
-
-          <Section id="trading" title="Trading">
             <p>
-              Each market row has Yes / No buttons that open an order form.
-              Both limit and market orders are supported; market orders show
-              the expected fill price based on the live order book. Trading
-              fees are{" "}
-              <strong className="text-foreground">0% / 0%</strong> — Auspex
-              doesn&apos;t add anything on top.
-            </p>
-            <p className="mt-3">
-              Your wallet signs every order, and your funds stay in your
-              Polygon account the whole time. Auspex never holds money for
-              you. You can disconnect any time and your account works exactly
-              the same on polymarket.com.
+              The same data is available as JSON, free and without a key:{" "}
+              <a href="/api" className="text-accent hover:underline">
+                API
+              </a>
+              .
             </p>
           </Section>
 
-          <Section id="disclaimer" title="Heads-up">
+          <Section id="trading" title="Trading and fees">
+            <p>
+              You need a wallet such as MetaMask, Coinbase Wallet or Rainbow, and
+              the Polymarket account that belongs to it. Auspex finds the account
+              when you connect. Polymarket accounts that sign in with email or
+              Google can’t trade here.
+            </p>
+            <p>
+              A market order fills at the prices in the order book right away.
+              Prices can move while you sign, so the form also shows the highest
+              price you may pay, or the lowest you may get. Whatever can’t be
+              filled within that limit is dropped. A limit order waits until
+              someone accepts your price.
+            </p>
+            <p>
+              Auspex charges nothing. Polymarket charges a fee on orders that
+              fill right away: shares × rate × price × (1 − price). The rate is
+              1% for most crypto markets and 5% for some. 100 shares at 50 cents
+              cost $50 plus a fee of $0.25 at the 1% rate. Orders that wait in the
+              book pay nothing.
+            </p>
+            <p>
+              Your wallet signs every order and your money stays in your
+              Polymarket account. That account works the same on polymarket.com.
+            </p>
+          </Section>
+
+          <Section id="disclaimer" title="Risk">
             <p className="text-muted">
-              Auspex is a presentation layer over public data, for
-              informational purposes only. Nothing here is investment advice
-              or a recommendation. Prediction markets involve real money and
-              real risk; only place orders you understand and can afford to
-              lose. We never hold your funds — every order is signed by your
-              own wallet.
+              Prediction markets involve real money and you can lose all of it.
+              Only place orders you understand and can afford to lose. Nothing on
+              this site is investment advice.
             </p>
           </Section>
         </div>
@@ -194,6 +192,10 @@ export default function DocsPage() {
       <Footer />
     </>
   );
+}
+
+function Term({ children }: { children: React.ReactNode }) {
+  return <strong className="font-medium text-foreground">{children}</strong>;
 }
 
 function Section({
@@ -219,24 +221,11 @@ function Section({
   );
 }
 
-function Family({
-  label,
-  ratio,
-  desc,
-}: {
-  label: string;
-  ratio: string;
-  desc: string;
-}) {
+function Family({ label, desc }: { label: string; desc: string }) {
   return (
-    <div className="grid grid-cols-[120px_1fr] gap-3 rounded-md border border-border/60 bg-surface/30 px-3 py-2">
-      <div>
-        <div className="text-foreground">{label}</div>
-        <div className="text-[10px] uppercase tracking-wider text-muted-2">
-          {ratio}
-        </div>
-      </div>
-      <p className="text-muted">{desc}</p>
+    <div className="grid grid-cols-[88px_1fr] gap-3 rounded-md border border-border/60 bg-surface/30 px-3 py-2 sm:grid-cols-[120px_1fr]">
+      <dt className="text-foreground">{label}</dt>
+      <dd className="text-muted">{desc}</dd>
     </div>
   );
 }

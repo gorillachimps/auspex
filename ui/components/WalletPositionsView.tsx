@@ -1,13 +1,18 @@
 "use client";
 
-import { ExternalLink } from "lucide-react";
-import type { Position } from "@/lib/useUserPositions";
+import { useState } from "react";
+import { countText, stageOf, type Position } from "@/lib/dataApi";
 import { cn } from "@/lib/cn";
 import { fmtCents, fmtShares, fmtUSDSignedText } from "@/lib/format";
+import { useMarketLookup } from "@/lib/useMarketLookup";
+import { MarketLink } from "./MarketLink";
 import { EmptyState } from "./ui/EmptyState";
 import { LoadingState } from "./ui/LoadingState";
 
 const fmtSignedUSD = fmtUSDSignedText;
+
+/** Some wallets hold more than a thousand positions. */
+const SHOWN_AT_FIRST = 100;
 
 type Props = {
   positions: Position[] | null;
@@ -16,12 +21,18 @@ type Props = {
 };
 
 /**
- * Read-only positions table for a tracked wallet. Mirrors the visual
- * language of /portfolio's table but without the in-app actions (no
- * close-position, no allowance prompts). Sorted by current value desc.
+ * Read-only positions table for a tracked wallet, largest value first. Leaves
+ * out positions that settled at zero: a wallet keeps those forever.
  */
 export function WalletPositionsView({ positions, loading, error }: Props) {
-  if (error) {
+  const [showAll, setShowAll] = useState(false);
+  const held = (positions ?? [])
+    .filter((p) => stageOf(p) !== "done")
+    .sort((a, b) => b.currentValue - a.currentValue);
+  const shown = showAll ? held : held.slice(0, SHOWN_AT_FIRST);
+  const pages = useMarketLookup(shown.map((p) => p.asset));
+
+  if (error && positions == null) {
     return (
       <EmptyState
         compact
@@ -34,7 +45,7 @@ export function WalletPositionsView({ positions, loading, error }: Props) {
   if (positions == null) {
     return <LoadingState variant="panel" compact title="Loading positions…" />;
   }
-  if (positions.length === 0) {
+  if (held.length === 0) {
     return (
       <EmptyState
         compact
@@ -43,10 +54,6 @@ export function WalletPositionsView({ positions, loading, error }: Props) {
       />
     );
   }
-
-  const sorted = [...positions].sort(
-    (a, b) => (b.currentValue ?? 0) - (a.currentValue ?? 0),
-  );
 
   return (
     <section className="overflow-hidden rounded-md border border-border bg-surface/40">
@@ -62,7 +69,7 @@ export function WalletPositionsView({ positions, loading, error }: Props) {
           </tr>
         </thead>
         <tbody>
-          {sorted.map((p) => {
+          {shown.map((p) => {
             const pnlSign =
               p.cashPnl > 0.005 ? 1 : p.cashPnl < -0.005 ? -1 : 0;
             return (
@@ -71,17 +78,11 @@ export function WalletPositionsView({ positions, loading, error }: Props) {
                 className="border-t border-border/60 hover:bg-surface-2/30"
               >
                 <td className="max-w-[360px] truncate px-3 py-2 text-foreground">
-                  <a
-                    href={`/markets/${p.slug}`}
-                    className="inline-flex items-center gap-1 hover:underline"
+                  <MarketLink
+                    slug={p.slug}
                     title={p.title}
-                  >
-                    <span className="truncate">{p.title}</span>
-                    <ExternalLink
-                      className="h-3 w-3 shrink-0 text-muted-2"
-                      aria-hidden="true"
-                    />
-                  </a>
+                    listed={p.asset in pages}
+                  />
                 </td>
                 <td className="px-2 py-2">
                   <span
@@ -125,6 +126,15 @@ export function WalletPositionsView({ positions, loading, error }: Props) {
           })}
         </tbody>
       </table>
+      {shown.length < held.length ? (
+        <button
+          type="button"
+          onClick={() => setShowAll(true)}
+          className="w-full border-t border-border/60 px-3 py-2 text-[12px] font-medium text-accent hover:bg-surface-2/40"
+        >
+          Show all {countText(positions, (p) => stageOf(p) !== "done")} positions
+        </button>
+      ) : null}
       {loading ? (
         <div className="border-t border-border/60 bg-surface-2/30 px-3 py-1.5 text-[10px] text-muted-2">
           Refreshing…

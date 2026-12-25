@@ -8,7 +8,7 @@ import { PortfolioTabs } from "@/components/PortfolioTabs";
 
 export const metadata: Metadata = {
   title: "Activity · Auspex",
-  description: "Your fill history across all markets, refreshed every minute.",
+  description: "Your latest Polymarket trades, refreshed every minute.",
 };
 
 export default function ActivityPage() {
@@ -20,8 +20,8 @@ export default function ActivityPage() {
           <h1 className="text-xl font-semibold tracking-tight">Portfolio</h1>
           <PortfolioTabs active="activity" />
           <p className="mt-3 max-w-2xl text-sm text-muted">
-            Every fill across every market for your connected account.
-            Linked to the underlying market and the on-chain transaction.
+            Your latest trades, with links to the market and to the transaction on
+            the blockchain.
           </p>
           <ActivityView />
         </div>

@@ -1,10 +1,9 @@
 "use client";
 
 /**
- * Client-side helper that calls /api/find-proxy to discover the user's
- * Polymarket DepositWallet from their connected EOA. Returns null on any
- * failure (no API key configured, no proxy found, network glitch); callers
- * should fall back to the manual paste flow.
+ * Asks /api/find-proxy for the Polymarket account of a wallet. The browser
+ * normally finds it on its own (lib/polymarketAccounts); this is the second way
+ * to look, through a different provider.
  */
 export async function findPolymarketProxy(
   eoa: string,
@@ -13,9 +12,8 @@ export async function findPolymarketProxy(
   count?: number;
   /** "found" = a proxy was returned; "none" = the lookup ran and genuinely
    *  found nothing for this wallet; "unavailable" = we couldn't check (no API
-   *  key, rate-limited, network/upstream error). Callers must NOT treat
-   *  "unavailable" — or even "none" — as proof the user has no account, since
-   *  the on-chain scan can't see every Polymarket proxy type. */
+   *  key, rate-limited, network/upstream error), which says nothing about
+   *  whether an account exists. */
   status: "found" | "none" | "unavailable";
 }> {
   try {
@@ -36,34 +34,5 @@ export async function findPolymarketProxy(
     };
   } catch {
     return { proxy: null, status: "unavailable" };
-  }
-}
-
-/**
- * Reverse lookup: given a candidate Polymarket DepositWallet proxy address,
- * return the EOAs listed as initial owners on-chain. `available: false`
- * means we couldn't run the check (no API key configured, network glitch)
- * and the caller should fail open rather than block the user. Used by the
- * deposit-wallet dialog to catch the "wrong wallet connected, right proxy
- * pasted" failure mode — the bytecode check alone can't detect this.
- */
-export async function findProxyOwners(
-  proxy: string,
-): Promise<{ owners: `0x${string}`[]; available: boolean }> {
-  try {
-    const r = await fetch(`/api/find-proxy?proxy=${encodeURIComponent(proxy)}`, {
-      cache: "no-store",
-    });
-    if (r.status === 503) {
-      return { owners: [], available: false };
-    }
-    if (!r.ok) return { owners: [], available: false };
-    const data = (await r.json()) as { owners?: string[] };
-    return {
-      owners: (data.owners ?? []).map((a) => a as `0x${string}`),
-      available: true,
-    };
-  } catch {
-    return { owners: [], available: false };
   }
 }

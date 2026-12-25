@@ -1,13 +1,16 @@
 import { ImageResponse } from "next/og";
 import { getMarketBySlug } from "@/lib/data";
 import { familyMeta } from "@/lib/families";
+import { OgMark, OgStat } from "@/components/og";
 import {
+  fmtCoinPrice,
   fmtCompactUSD,
-  fmtDaysLeft,
+  fmtDeadlineDate,
   fmtImpliedPct,
-  fmtUSD,
 } from "@/lib/format";
+import { distanceText, priceSide } from "@/lib/priceRule";
 import { summarizeRules } from "@/lib/rules";
+import { outcomeName } from "@/lib/types";
 
 export const alt = "Auspex market";
 export const size = { width: 1200, height: 630 };
@@ -60,15 +63,13 @@ export default async function Image({
 
   const meta = familyMeta(row.family);
   const tone = FAMILY_TONE_HEX[meta.tone] ?? FAMILY_TONE_HEX.neutral;
-  const implied = fmtImpliedPct(row.impliedYes);
   const summary = summarizeRules(row);
-  const distancePct =
-    row.liveState === "live" && row.distancePct != null
-      ? row.distancePct * 100
-      : null;
-  const closeness =
-    distancePct != null ? Math.max(0, Math.min(100, 100 - Math.abs(distancePct))) : 0;
-  const triggered = row.alreadyTriggered === true;
+  const ends = fmtDeadlineDate(row.endDate);
+  // Preview services keep the image for days, so it shows the end date and not
+  // the time left. The bar is only for markets that settle on a live price.
+  const side = priceSide(row);
+  const gapPct =
+    side === "no" ? Math.min((row.distancePct ?? 0) * 100, 100) : 0;
 
   return new ImageResponse(
     (
@@ -93,23 +94,7 @@ export default async function Image({
             fontSize: 24,
           }}
         >
-          <div
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: 8,
-              background: "rgba(167,139,250,0.18)",
-              border: "1px solid rgba(167,139,250,0.4)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#c4b5fd",
-              fontWeight: 800,
-              fontSize: 20,
-            }}
-          >
-            H
-          </div>
+          <OgMark size={36} />
           <span style={{ display: "flex", fontWeight: 700, color: "#e6e8ee" }}>
             Auspex
           </span>
@@ -166,121 +151,62 @@ export default async function Image({
             gap: 32,
           }}
         >
-          <Stat label="PM implied" value={implied} />
-          <Stat
-            label="Current state"
-            value={
-              row.liveState === "live" && row.currentValue != null
-                ? fmtUSD(row.currentValue)
-                : "—"
-            }
+          <OgStat
+            label={`Odds of ${outcomeName(row, "yes")}`}
+            value={fmtImpliedPct(row.impliedYes)}
           />
-          <Stat label="Closes" value={fmtDaysLeft(row.endDate)} />
-          <Stat label="Volume" value={fmtCompactUSD(row.volumeTotal)} />
+          {side ? (
+            <OgStat label="Price" value={fmtCoinPrice(row.currentValue)} />
+          ) : null}
+          {ends ? <OgStat label="Ends" value={ends} /> : null}
+          <OgStat label="Volume" value={fmtCompactUSD(row.volumeTotal)} />
         </div>
 
-        <div
-          style={{
-            marginTop: 24,
-            height: 28,
-            width: "100%",
-            borderRadius: 10,
-            background: "rgba(63,63,70,0.5)",
-            border: "1px solid rgba(63,63,70,0.7)",
-            position: "relative",
-            overflow: "hidden",
-            display: "flex",
-          }}
-        >
-          {triggered ? (
+        {side ? (
+          <div
+            style={{
+              marginTop: 24,
+              height: 36,
+              width: "100%",
+              borderRadius: 10,
+              background:
+                side === "no" ? "rgba(248,113,113,0.35)" : "rgba(52,211,153,0.3)",
+              border: "1px solid rgba(63,63,70,0.7)",
+              position: "relative",
+              overflow: "hidden",
+              display: "flex",
+            }}
+          >
+            {side === "no" ? (
+              <div
+                style={{
+                  width: `${100 - gapPct}%`,
+                  background: "#1c4a3c",
+                  display: "flex",
+                }}
+              />
+            ) : null}
             <div
               style={{
+                position: "absolute",
+                top: 0, // the image renderer doesn't know `inset`
+                left: 0,
                 width: "100%",
-                background: "rgba(52,211,153,0.4)",
-                color: "#a7f3d0",
+                height: "100%",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
                 fontWeight: 700,
-                fontSize: 18,
+                fontSize: 20,
+                color: "#fafafa",
               }}
             >
-              ✓ TRIGGERED
+              {`Price ${distanceText(row)}`}
             </div>
-          ) : distancePct == null ? (
-            <div
-              style={{
-                width: "100%",
-                color: "#8a91a3",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                fontWeight: 600,
-                fontSize: 18,
-              }}
-            >
-              No live trigger
-            </div>
-          ) : (
-            <>
-              <div
-                style={{
-                  width: `${closeness}%`,
-                  background:
-                    distancePct >= 0
-                      ? "rgba(52,211,153,0.45)"
-                      : "rgba(248,113,113,0.45)",
-                  display: "flex",
-                }}
-              />
-              <div
-                style={{
-                  position: "absolute",
-                  inset: 0,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  fontWeight: 700,
-                  fontSize: 18,
-                  color: "#fafafa",
-                }}
-              >
-                {distancePct >= 0 ? "+" : "−"}
-                {Math.abs(distancePct).toFixed(distancePct > 100 ? 0 : 1)}% to trigger
-              </div>
-            </>
-          )}
-        </div>
+          </div>
+        ) : null}
       </div>
     ),
     size,
-  );
-}
-
-function Stat({ label, value }: { label: string; value: string }) {
-  return (
-    <div style={{ display: "flex", flexDirection: "column" }}>
-      <span
-        style={{
-          fontSize: 14,
-          textTransform: "uppercase",
-          letterSpacing: 2,
-          color: "#5d6478",
-          fontWeight: 600,
-        }}
-      >
-        {label}
-      </span>
-      <span
-        style={{
-          marginTop: 4,
-          fontSize: 36,
-          fontWeight: 700,
-          color: "#e6e8ee",
-        }}
-      >
-        {value}
-      </span>
-    </div>
   );
 }

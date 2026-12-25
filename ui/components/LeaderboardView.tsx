@@ -268,7 +268,7 @@ export function LeaderboardView() {
       {ranked.length > 0 ? (
         <ol className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
           {ranked.map((e, i) => (
-            <li key={e.proxyWallet}>
+            <li key={e.proxyWallet} className="min-w-0">
               <LeaderboardCard entry={e} rank={i + 1} mode={mode} />
             </li>
           ))}
@@ -376,7 +376,7 @@ function LeaderboardCard({
   return (
     <a
       href={`/wallets/${entry.proxyWallet}`}
-      className="flex flex-col gap-2 rounded-md border border-border bg-surface/40 p-3 transition-colors hover:bg-surface-2/40"
+      className="flex h-full flex-col gap-2 rounded-md border border-border bg-surface/40 p-3 transition-colors hover:bg-surface-2/40"
     >
       <div className="flex items-center gap-3">
         <span

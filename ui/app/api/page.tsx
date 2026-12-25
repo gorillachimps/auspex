@@ -6,7 +6,7 @@ import { Footer } from "@/components/Footer";
 export const metadata: Metadata = {
   title: "API · Auspex",
   description:
-    "Public JSON endpoints for the Auspex Polymarket-crypto screener — markets, lookup-by-token, health, and Polymarket-proxy resolution.",
+    "Free JSON endpoints behind the Auspex screener: Polymarket's crypto markets, lookup by token, account lookup and health.",
 };
 
 export default function ApiDocsPage() {
@@ -17,56 +17,69 @@ export default function ApiDocsPage() {
         <div className="mx-auto max-w-3xl px-4 py-10">
           <h1 className="text-3xl font-semibold tracking-tight">API</h1>
           <p className="mt-2 text-sm text-muted">
-            The same data the screener uses, exposed as plain JSON. No auth, no
-            rate limits beyond Vercel&apos;s defaults. Endpoints are served
-            with a 60–300 s edge cache so repeated calls are cheap.
+            The data behind the screener as plain JSON, free and without a key.
+            Market replies are cached for one to five minutes.
           </p>
 
           <Endpoint
             method="GET"
             path="/api/markets"
-            description="All crypto-vertical Polymarket markets, sorted by 24-hour volume descending. Snapshot refreshed every ~4 hours by a cron pipeline (live prices are overlaid per-request) and cached at the edge for 60 s."
+            description="Polymarket's open crypto markets, highest total volume first. Binance prices are at most a few minutes old. Odds and volumes come from the snapshot, which is rebuilt several times a day; snapshotAt says when. For current odds, ask Polymarket's order book with tokenYes."
             params={[
               {
                 name: "family",
                 kind: "string",
-                desc: "Filter to a single market family — one of binance_price, holdings_event, fdv_after_launch, polymarket_team_judgment.",
+                desc: "Only one type: binance_price, up_down, fdv_after_launch, token_launch, holdings_event, public_sale, subjective or unmatched. fdv_after_launch includes token_launch.",
+              },
+              {
+                name: "q",
+                kind: "string",
+                desc: "Only markets whose question contains this text.",
               },
               {
                 name: "limit",
                 kind: "number",
-                desc: "Max rows returned (1–5000, default 500).",
+                desc: "How many markets to return, up to 5000. Default 500.",
+              },
+              {
+                name: "ids",
+                kind: "string",
+                desc: "Only these market IDs, separated by commas, up to 200. The other parameters are ignored then.",
               },
             ]}
-            curl={`curl -s 'https://auspex.to/api/markets?family=binance_price&limit=10' | python3 -m json.tool`}
+            curl={`curl -s 'https://www.auspex.to/api/markets?family=binance_price&limit=10' | python3 -m json.tool`}
             sample={`{
-  "generatedAt": "2026-05-19T12:40:28.204Z",
-  "total": 157,
+  "generatedAt": "2026-12-25T18:45:41.020Z",
+  "snapshotAt": "2026-12-25T18:39:51Z",
+  "pricesAt": "2026-12-25T18:45:30.112Z",
+  "total": 1153,
   "returned": 10,
   "markets": [
     {
-      "id": "573655",
-      "question": "Will Bitcoin hit $150k by June 30, 2026?",
-      "slug": "will-bitcoin-hit-150k-by-june-30-2026",
+      "id": "1339768",
+      "question": "Will Bitcoin dip to $40,000 by December 31, 2026?",
+      "slug": "will-bitcoin-dip-to-40000-by-december-31-2026-593-…",
       "family": "binance_price",
       "source": "binance",
       "pair": "BTC/USDT",
-      "tokenYes": "139156…",
-      "tokenNo": "138269…",
-      "tickSize": 0.001,
-      "negRisk": false,
-      "impliedYes": 0.0135,
-      "bestBid": 0.013, "bestAsk": 0.014,
-      "currentValue": 76749.49,
-      "thresholdValue": 150000,
-      "distancePct": 4.488336733,
+      "observation": "touch",      // or "close": one price at endDate decides
+      "thresholdOp": "<=",         // or ">=" or "between"
+      "thresholdValue": 40000,     // "between" also has thresholdUpper
+      "currentValue": 49463.55,
+      "distancePct": 0.191324,     // must move 19.1%; below 0 = on the YES side
       "alreadyTriggered": false,
       "liveState": "live",
-      "rc": 44.7,
-      "endDate": "2026-07-01T04:00:00Z",
-      "volumeTotal": 15734008,
-      "volume24h": 5821652,
-      "liquidity": 19822.55
+      "rc": 74.6,                  // flip score, 0 to 100
+      "impliedYes": 0.0405,
+      "bestBid": 0.04, "bestAsk": 0.041,
+      "tokenYes": "425589…",
+      "tokenNo": "699246…",
+      "tickSize": 0.001,
+      "negRisk": false,
+      "endDate": "2027-01-01T05:00:00Z",
+      "volumeTotal": 8996734.94,
+      "volume24h": 201955.22,
+      "liquidity": 117760.66
     },
     "…"
   ]
@@ -76,15 +89,15 @@ export default function ApiDocsPage() {
           <Endpoint
             method="GET"
             path="/api/markets/by-token"
-            description="Resolve one or more CLOB token IDs back to the market that owns them. Useful for clients that index trades on-chain by token-id and need to join back to the human question."
+            description="Finds the market and outcome that token IDs belong to, for example to name the markets in a list of trades."
             params={[
               {
                 name: "ids",
                 kind: "string",
-                desc: "Comma-separated list of CLOB token IDs (uint256 strings). Max 500 per request.",
+                desc: "Token IDs, separated by commas, up to 500.",
               },
             ]}
-            curl={`curl -s 'https://auspex.to/api/markets/by-token?ids=139156…,138269…' | python3 -m json.tool`}
+            curl={`curl -s 'https://www.auspex.to/api/markets/by-token?ids=139156…,138269…' | python3 -m json.tool`}
             sample={`{
   "count": 2,
   "lookup": {
@@ -104,12 +117,11 @@ export default function ApiDocsPage() {
 }`}
             extra={
               <p>
-                Also accepts POST with body{" "}
+                For long lists, send a POST with the body{" "}
                 <code className="rounded bg-background/60 px-1 font-mono text-[12px]">
                   {"{ \"tokens\": [\"…\", \"…\"] }"}
-                </code>{" "}
-                — same response shape. Use POST when your token list exceeds
-                the URL length limit (~8 KB on most CDN edges).
+                </code>
+                . The reply is the same.
               </p>
             }
           />
@@ -117,87 +129,73 @@ export default function ApiDocsPage() {
           <Endpoint
             method="GET"
             path="/api/find-proxy"
-            description="Resolve a Polygon address to or from its Polymarket DepositWallet proxy. Powered by Etherscan V2 log queries against the OZ OwnershipTransferred event emitted on proxy deployment. Requires POLYGONSCAN_API_KEY on the deployment; returns 503 otherwise."
+            description="Finds the Polymarket account of a wallet, or the owner of an account. Works out the possible account addresses from the wallet's address and checks which exist on Polygon. When there are several, it returns the one with the most money."
             params={[
               {
                 name: "eoa",
                 kind: "0x-address",
-                desc: "Forward lookup: given a wallet EOA, return the most-recently-deployed Polymarket proxy that EOA owns. Returns proxy: null when no proxy is found.",
+                desc: "A wallet. The reply has its account, or proxy: null when it has none.",
               },
               {
                 name: "proxy",
                 kind: "0x-address",
-                desc: "Reverse lookup: given a candidate proxy address, return the list of EOAs that appear in its initial-owners array. Use this to verify whether a wallet is authorized to sign for a given proxy.",
+                desc: "An account. The reply lists its owners, as far as they are recorded: accounts opened with a MetaMask-type wallet have none on record.",
               },
             ]}
-            curl={`curl -s 'https://auspex.to/api/find-proxy?eoa=0x1111111111111111111111111111111111111111' | python3 -m json.tool`}
+            curl={`curl -s 'https://www.auspex.to/api/find-proxy?eoa=0x1111111111111111111111111111111111111111' | python3 -m json.tool`}
             sample={`{
   "proxy": "0x2222222222222222222222222222222222222222",
-  "count": 1,
-  "factory": "0xd3447596d282d62bc94240d17caee437efcfde62"
+  "proxyType": "safe",
+  "signatureType": 2
 }`}
-            extra={
-              <p>
-                Auspex&apos;s onboarding flow uses both modes: the forward
-                lookup auto-discovers a connecting wallet&apos;s Polymarket
-                account; the reverse lookup validates that a pasted proxy is
-                actually owned by the connecting wallet (catching the
-                otherwise-silent &quot;balance reads 0&quot; failure mode).
-              </p>
-            }
           />
 
           <Endpoint
             method="GET"
             path="/api/health"
-            description="Liveness probe. Reports whether the snapshot file is loadable and how stale it is. Anything over 43200 s (12 h) of snapshotAgeSeconds indicates the cron pipeline has fallen behind (the endpoint returns 503 past that threshold)."
+            description="Says how old the data is. Answers 503 when the snapshot is more than 12 hours old."
             params={[]}
-            curl={`curl -s 'https://auspex.to/api/health' | python3 -m json.tool`}
+            curl={`curl -s 'https://www.auspex.to/api/health' | python3 -m json.tool`}
             sample={`{
   "status": "ok",
-  "snapshotAt": "2026-05-19T12:40:28.204Z",
+  "snapshotAt": "2026-12-25T18:39:51Z",
   "snapshotAgeSeconds": 352,
-  "markets": 345,
+  "snapshotSource": "remote",
+  "pricesAt": "2026-12-25T18:45:30.112Z",
+  "markets": 5131,
   "elapsedMs": 22
 }`}
           />
 
-          <Section title="Caching + freshness">
+          <Section title="How fresh it is">
             <p>
-              Markets data is refreshed server-side every ~4 hours by a GitHub
-              Actions cron (see{" "}
-              <code className="font-mono text-[12px]">
-                .github/workflows/data-refresh.yml
-              </code>
-              ). The pipeline pulls fresh prices from Binance (CryptoCompare
-              fallback for geo-blocked runners), recomputes resolution-
-              confidence scores, and commits the new snapshot, which triggers
-              a Vercel redeploy. Each API response carries an HTTP{" "}
-              <code className="font-mono text-[12px]">Cache-Control</code>{" "}
-              header so the edge holds it for the cache window even between
-              snapshot pushes.
+              A scheduled job rebuilds the snapshot several times a day from
+              Polymarket&apos;s and Binance&apos;s public data. It is due every
+              four hours but often runs later, so check snapshotAt. Prices are
+              read again when you ask.
             </p>
           </Section>
 
-          <Section title="Stability & attribution">
+          <Section title="Changes and credit">
             <p>
-              These endpoints are stable but not formally versioned — fields
-              may be added; existing field names and types won&apos;t change
-              without a deprecation note in{" "}
+              Fields can be added at any time. When an existing one changes, it
+              is noted in the{" "}
               <a href="/changelog" className="text-accent hover:underline">
-                /changelog
+                changelog
               </a>
-              .
+              . The latest change is from December 2026: distancePct is now a
+              share of the current price, and it was a share of the level before.
             </p>
             <p>
-              The data is a presentation layer over publicly available
-              Polymarket Gamma + CLOB sources, plus market-resolution-source
-              prices (Binance, CryptoCompare). Use it freely. If you ship
-              something cool with it, a link back to{" "}
-              <a href="https://auspex.to" className="text-accent hover:underline">
+              The data comes from Polymarket&apos;s and Binance&apos;s public
+              sources. Use it freely. A link back to{" "}
+              <a
+                href="https://www.auspex.to"
+                className="text-accent hover:underline"
+              >
                 auspex.to
               </a>{" "}
-              is appreciated but not required.
+              is welcome.
             </p>
           </Section>
         </div>
@@ -226,7 +224,6 @@ function Endpoint({
   sample: string;
   extra?: React.ReactNode;
 }) {
-  const liveUrl = path.includes("?") ? path : path;
   return (
     <section className="mt-10 scroll-mt-20 first:mt-12">
       <div className="flex flex-wrap items-baseline gap-3 border-b border-border pb-2">
@@ -235,7 +232,7 @@ function Endpoint({
         </span>
         <code className="font-mono text-[14px] text-foreground">{path}</code>
         <a
-          href={liveUrl}
+          href={path}
           target="_blank"
           rel="noopener noreferrer"
           className="ml-auto inline-flex items-center gap-1 text-[11px] text-accent hover:underline"

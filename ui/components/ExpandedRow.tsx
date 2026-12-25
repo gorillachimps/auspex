@@ -1,11 +1,12 @@
 import { ExternalLink, ChevronRight } from "lucide-react";
 import {
+  fmtCoinPrice,
   fmtCompactUSD,
   fmtImpliedPct,
   fmtSignedPP,
   fmtSourceLabel,
-  fmtUSD,
 } from "@/lib/format";
+import { distanceText, lineText } from "@/lib/priceRule";
 import { summarizeRules } from "@/lib/rules";
 import type { TableRow } from "@/lib/types";
 import { Sparkline } from "./Sparkline";
@@ -44,10 +45,6 @@ function changeBadge(p: number | null) {
 
 export function ExpandedRow({ row, colSpan }: Props) {
   const summary = summarizeRules(row);
-  const spread =
-    row.liveState === "live" && row.distancePct != null
-      ? `${(row.distancePct * 100).toFixed(2)}%`
-      : "—";
   const bidAsk =
     row.bestBid != null && row.bestAsk != null
       ? `${fmtImpliedPct(row.bestBid)} / ${fmtImpliedPct(row.bestAsk)}`
@@ -70,9 +67,6 @@ export function ExpandedRow({ row, colSpan }: Props) {
               Rule
             </span>
             {summary}
-            {row.liveState === "deferred" && row.liveReason ? (
-              <span className="ml-2 text-muted">({row.liveReason})</span>
-            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
@@ -97,13 +91,14 @@ export function ExpandedRow({ row, colSpan }: Props) {
             <Field label="Liquidity" value={fmtCompactUSD(row.liquidity)} />
             {row.liveState === "live" ? (
               <>
-                <Field label="Current state" value={fmtUSD(row.currentValue)} />
-                <Field label="Distance to trigger" value={spread} />
+                <Field
+                  label="Price now"
+                  value={`${fmtCoinPrice(row.currentValue)} (${distanceText(row) ?? "—"})`}
+                />
+                <Field label="Needs" value={lineText(row)} />
               </>
-            ) : (
-              <Field label="State" value="deferred" />
-            )}
-            <Field label="Source" value={fmtSourceLabel(row.source, row.pair)} />
+            ) : null}
+            <Field label="Settles by" value={fmtSourceLabel(row.source, row.pair)} />
           </div>
 
           <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted">
@@ -114,7 +109,7 @@ export function ExpandedRow({ row, colSpan }: Props) {
               Detail page <ChevronRight className="h-3 w-3" />
             </a>
             <a
-              href={`https://polymarket.com/event/${row.slug}`}
+              href={`https://polymarket.com/market/${row.slug}`}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 rounded border border-border-strong bg-surface px-2 py-1 text-foreground hover:bg-surface-2"

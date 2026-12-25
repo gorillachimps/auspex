@@ -1,164 +1,142 @@
 import { describe, expect, it } from "vitest";
-import { decodeFunctionData, parseAbi, toFunctionSelector } from "viem";
+import { decodeFunctionData, parseAbi, zeroHash } from "viem";
 import {
-  buildRedeemTxns,
-  COLLATERALS,
-  CONDITIONAL_TOKENS,
-  NEG_RISK_ADAPTER,
-} from "./redeem";
-import type { Position } from "./useUserPositions";
+  CTF_ADAPTER,
+  NEG_RISK_CTF_ADAPTER,
+  PUSD,
+  ROUTER,
+} from "./contracts";
+import type { Position } from "./dataApi";
+import { buildClaimCalls, canClaim, claimableUsd } from "./redeem";
 
-const CTF_ABI = parseAbi([
+const ADAPTER_ABI = parseAbi([
   "function redeemPositions(address collateralToken, bytes32 parentCollectionId, bytes32 conditionId, uint256[] indexSets)",
 ]);
-const NEG_RISK_ABI = parseAbi([
-  "function redeemPositions(bytes32 _conditionId, uint256[] _amounts)",
+const ROUTER_ABI = parseAbi([
+  "function redeem(bytes31 conditionId, uint256 outcomeIndex, uint256 amount)",
 ]);
 
-const CONDITION_A =
-  "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const CONDITION_B =
-  "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const CONDITION_A = `0x${"aa".repeat(32)}`;
+const CONDITION_B = `0x${"bb".repeat(32)}`;
 
+/** A v2 position ID: one byte of kind, 30 bytes of market, one of outcome. */
+function v2Id(kind: number, outcome: number): string {
+  const hex = kind.toString(16).padStart(2, "0") + "cd".repeat(30);
+  return BigInt(`0x${hex}${outcome.toString(16).padStart(2, "0")}`).toString();
+}
+
+/** A settled winner of an older market, worth $10. */
 function pos(overrides: Partial<Position>): Position {
   return {
     asset: "1",
-    slug: "test-market",
     conditionId: CONDITION_A,
-    title: "Test market",
-    outcome: "Yes",
-    outcomeIndex: 0,
+    version: "v1",
     size: 10,
-    avgPrice: 0.5,
-    curPrice: 1,
     currentValue: 10,
-    cashPnl: 5,
-    percentPnl: 100,
     redeemable: true,
-    endDate: "2026-07-01T00:00:00Z",
     negativeRisk: false,
+    outcomeIndex: 0,
     ...overrides,
   } as Position;
 }
 
-describe("contract addresses", () => {
-  // Mirror @polymarket/clob-client-v2's Polygon config — if these ever drift,
-  // redemptions would silently no-op (wrong positionIds burn nothing).
-  it("match Polymarket's published Polygon deployments", () => {
-    expect(CONDITIONAL_TOKENS).toBe(
-      "0x4D97DCd97eC945f40cF65F87097ACe5EA0476045",
+const v2 = (overrides: Partial<Position> = {}) =>
+  pos({ version: "v2", asset: v2Id(1, 0), ...overrides });
+
+function adapterArgs(data: `0x${string}`) {
+  return decodeFunctionData({ abi: ADAPTER_ABI, data }).args;
+}
+
+describe("older markets", () => {
+  /** What the chain says the account holds. */
+  const held = new Map([
+    ["1", 10_000_000n],
+    ["2", 10_000_000n],
+  ]);
+
+  it("one call per market pays both outcomes in pUSD", () => {
+    const calls = buildClaimCalls([pos({})], held);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].to).toBe(CTF_ADAPTER);
+    const [collateral, parent, condition, sets] = adapterArgs(calls[0].data);
+    expect(collateral).toBe(PUSD);
+    expect(parent).toBe(zeroHash);
+    expect(condition).toBe(CONDITION_A);
+    expect(sets).toEqual([1n, 2n]);
+  });
+
+  it("negative-risk markets go to their own payout contract", () => {
+    const calls = buildClaimCalls([pos({ negativeRisk: true })], held);
+    expect(calls.map((c) => c.to)).toEqual([NEG_RISK_CTF_ADAPTER]);
+  });
+
+  it("holding both outcomes still takes one call", () => {
+    const calls = buildClaimCalls(
+      [pos({ asset: "1" }), pos({ asset: "2", outcomeIndex: 1 })],
+      held,
     );
-    expect(NEG_RISK_ADAPTER).toBe(
-      "0xd91E80cF2E7be2e162c6513ceD06f1dD0dA35296",
+    expect(calls).toHaveLength(1);
+  });
+
+  it("skips what has been paid out before", () => {
+    const paid = pos({ asset: "1" });
+    const other = pos({ asset: "2", conditionId: CONDITION_B });
+    const calls = buildClaimCalls([paid, other], new Map([["2", 1n]]));
+    expect(calls.map((c) => adapterArgs(c.data)[2])).toEqual([CONDITION_B]);
+    expect(buildClaimCalls([paid], new Map([["1", 0n]]))).toEqual([]);
+  });
+
+  it("two markets take two calls", () => {
+    const calls = buildClaimCalls(
+      [pos({ asset: "1" }), pos({ asset: "2", conditionId: CONDITION_B })],
+      held,
     );
-    expect(COLLATERALS).toEqual([
-      "0xC011a7E12a19f7B1f670d46F03B03f3342E82DFB", // pUSD
-      "0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174", // USDC.e
+    expect(calls.map((c) => adapterArgs(c.data)[2])).toEqual([
+      CONDITION_A,
+      CONDITION_B,
     ]);
   });
 });
 
-describe("buildRedeemTxns — binary (CTF) conditions", () => {
-  it("emits one CTF call per collateral era, both outcome slots", () => {
-    const txns = buildRedeemTxns([pos({})]);
-    expect(txns).toHaveLength(2);
-    for (const [i, txn] of txns.entries()) {
-      expect(txn.to).toBe(CONDITIONAL_TOKENS);
-      expect(txn.value).toBe("0");
-      expect(
-        txn.data.startsWith(toFunctionSelector(CTF_ABI[0])),
-      ).toBe(true);
-      const { args } = decodeFunctionData({
-        abi: CTF_ABI,
-        data: txn.data as `0x${string}`,
-      });
-      expect(args[0]).toBe(COLLATERALS[i]);
-      expect(args[2]).toBe(CONDITION_A);
-      expect(args[3]).toEqual([1n, 2n]); // both outcome index sets
-    }
+describe("v2 markets", () => {
+  it("claims the exact amount on chain through the Router", () => {
+    const p = v2({ asset: v2Id(1, 1), size: 12.3457 });
+    const calls = buildClaimCalls([p], new Map([[p.asset, 12_345_678n]]));
+    expect(calls).toHaveLength(1);
+    expect(calls[0].to).toBe(ROUTER);
+    const { args } = decodeFunctionData({
+      abi: ROUTER_ABI,
+      data: calls[0].data,
+    });
+    expect(args).toEqual([`0x01${"cd".repeat(30)}`, 1n, 12_345_678n]);
   });
 
-  it("groups YES + NO of the same condition into the same calls", () => {
-    const txns = buildRedeemTxns([
-      pos({ asset: "1", outcomeIndex: 0 }),
-      pos({ asset: "2", outcomeIndex: 1, outcome: "No" }),
-    ]);
-    // One condition → still just the per-collateral pair, not four calls.
-    expect(txns).toHaveLength(2);
+  it("skips shares the chain says are gone", () => {
+    const p = v2();
+    expect(buildClaimCalls([p], new Map())).toEqual([]);
+    expect(buildClaimCalls([p], new Map([[p.asset, 0n]]))).toEqual([]);
   });
 
-  it("emits separate calls per distinct condition", () => {
-    const txns = buildRedeemTxns([
-      pos({ asset: "1", conditionId: CONDITION_A }),
-      pos({ asset: "2", conditionId: CONDITION_B }),
-    ]);
-    expect(txns).toHaveLength(4);
-    const conditions = txns.map(
-      (t) =>
-        decodeFunctionData({ abi: CTF_ABI, data: t.data as `0x${string}` })
-          .args[2],
-    );
-    expect(new Set(conditions)).toEqual(new Set([CONDITION_A, CONDITION_B]));
+  it("doesn't touch combos", () => {
+    expect(canClaim(v2({ asset: v2Id(3, 0) }))).toBe(false);
+    expect(canClaim(v2({ asset: v2Id(1, 2) }))).toBe(false);
+    expect(canClaim(v2({ asset: v2Id(2, 1) }))).toBe(true);
   });
 });
 
-describe("buildRedeemTxns — neg-risk conditions", () => {
-  it("redeems exact 6-decimal amounts through the adapter", () => {
-    const txns = buildRedeemTxns([
-      pos({ negativeRisk: true, outcomeIndex: 1, outcome: "No", size: 16 }),
-    ]);
-    expect(txns).toHaveLength(1);
-    expect(txns[0].to).toBe(NEG_RISK_ADAPTER);
-    expect(
-      txns[0].data.startsWith(toFunctionSelector(NEG_RISK_ABI[0])),
-    ).toBe(true);
-    const { args } = decodeFunctionData({
-      abi: NEG_RISK_ABI,
-      data: txns[0].data as `0x${string}`,
-    });
-    expect(args[0]).toBe(CONDITION_A);
-    expect(args[1]).toEqual([0n, 16_000_000n]); // [YES, NO]
+describe("what counts as claimable", () => {
+  it("leaves out losers and open positions", () => {
+    const loser = pos({ currentValue: 0 });
+    const open = pos({ redeemable: false });
+    expect(canClaim(loser)).toBe(false);
+    expect(canClaim(open)).toBe(false);
+    expect(buildClaimCalls([loser, open], new Map([["1", 1n]]))).toEqual([]);
+    expect(claimableUsd([loser, open, pos({}), v2()])).toBe(20);
   });
 
-  it("aggregates YES and NO amounts of the same condition", () => {
-    const txns = buildRedeemTxns([
-      pos({ negativeRisk: true, asset: "1", outcomeIndex: 0, size: 7.5 }),
-      pos({
-        negativeRisk: true,
-        asset: "2",
-        outcomeIndex: 1,
-        outcome: "No",
-        size: 3.2,
-      }),
-    ]);
-    expect(txns).toHaveLength(1);
-    const { args } = decodeFunctionData({
-      abi: NEG_RISK_ABI,
-      data: txns[0].data as `0x${string}`,
-    });
-    expect(args[1]).toEqual([7_500_000n, 3_200_000n]);
-  });
-
-  it("floors float dust so amounts can never exceed on-chain balance", () => {
-    // 1.005 * 1e6 = 1004999.999… in float — must floor to 1_004_999, never
-    // round to 1_005_000 (an over-ask reverts the whole relayed batch).
-    const txns = buildRedeemTxns([
-      pos({ negativeRisk: true, size: 1.005 }),
-    ]);
-    const { args } = decodeFunctionData({
-      abi: NEG_RISK_ABI,
-      data: txns[0].data as `0x${string}`,
-    });
-    expect(args[1][0]).toBe(1_004_999n);
-  });
-});
-
-describe("buildRedeemTxns — filtering", () => {
-  it("ignores non-redeemable positions and empty input", () => {
-    expect(buildRedeemTxns([])).toEqual([]);
-    expect(buildRedeemTxns([pos({ redeemable: false })])).toEqual([]);
-    expect(
-      buildRedeemTxns([pos({ conditionId: "" as never })]),
-    ).toEqual([]);
+  it("leaves out positions without a usable market ID", () => {
+    expect(canClaim(pos({ conditionId: "" }))).toBe(false);
+    expect(canClaim(pos({ asset: "" }))).toBe(false);
+    expect(canClaim(v2({ asset: "" }))).toBe(false);
   });
 });

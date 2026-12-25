@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { TopNav } from "@/components/TopNav";
 import { Footer } from "@/components/Footer";
-import { ApprovalBanner } from "@/components/ApprovalBanner";
+import { FundingBanner } from "@/components/FundingBanner";
 import { PortfolioTabs } from "@/components/PortfolioTabs";
 import { PortfolioView } from "@/components/PortfolioView";
 import { TotalBalance } from "@/components/TotalBalance";
@@ -11,14 +11,14 @@ import { TotalBalance } from "@/components/TotalBalance";
 export const metadata: Metadata = {
   title: "Portfolio · Auspex",
   description:
-    "Your current Polymarket positions — YES/NO shares, mark value, unrealized P&L.",
+    "Your open Polymarket positions, what they are worth and how they are doing.",
 };
 
 export default function PortfolioPage() {
   return (
     <>
       <TopNav active="portfolio" />
-      <ApprovalBanner />
+      <FundingBanner />
       <main id="main" className="flex-1">
         <div className="mx-auto max-w-[1480px] px-4 py-6">
           <h1 className="text-xl font-semibold tracking-tight">Portfolio</h1>

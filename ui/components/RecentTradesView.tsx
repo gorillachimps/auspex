@@ -1,90 +1,33 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
 import { cn } from "@/lib/cn";
-import { polymarketMarketWs } from "@/lib/polymarketWs";
+import { useMarketTrades } from "@/lib/useMarketTrades";
 import { fmtAgoUnixMs, fmtShares } from "@/lib/format";
+import { outcomeName, type TableRow } from "@/lib/types";
 
 const fmtAge = fmtAgoUnixMs;
 const fmtSize = fmtShares;
 
 const MAX_ITEMS = 20;
 
-type Trade = {
-  id: string; // stable: timestampMs + assetId + side
-  side: "BUY" | "SELL";
-  outcome: "yes" | "no";
-  price: number;
-  size: number;
-  notionalUsd: number;
-  timestampMs: number;
-};
-
 type Props = {
+  conditionId: string | null;
   tokenYes: string | null;
   tokenNo: string | null;
+  /** Names of the outcomes when they aren't Yes and No. */
+  outcomes?: TableRow["outcomes"];
 };
 
-/**
- * Live ticker of fills for the current market — both YES and NO outcomes.
- * Subscribes to the WS `last_trade_price` channel for each token and keeps the
- * 20 most-recent fills. Empty on mount until something prints; that's an
- * honest "this market is quiet right now" signal.
- *
- * The market detail page already subscribes to the same tokens via the order
- * book + position card, so the ref-counted WS pays no additional connection
- * cost when this widget mounts.
- */
-export function RecentTradesView({ tokenYes, tokenNo }: Props) {
-  const [trades, setTrades] = useState<Trade[]>([]);
-
-  // Re-mount the subscription when the market changes (tokenIds change).
-  const depKey = useMemo(
-    () => [tokenYes ?? "", tokenNo ?? ""].join("|"),
-    [tokenYes, tokenNo],
-  );
-
-  useEffect(() => {
-    const ids = [tokenYes, tokenNo].filter((x): x is string => !!x);
-    if (ids.length === 0) {
-      setTrades([]);
-      return;
-    }
-    setTrades([]);
-    const yesId = tokenYes;
-    const unsub = polymarketMarketWs.subscribe(ids, {
-      onLastTrade: (e) => {
-        const assetId = e.asset_id as string;
-        const price = parseFloat(e.price as string);
-        const size = parseFloat(e.size as string);
-        if (!isFinite(price) || !isFinite(size) || size <= 0) return;
-        const tsRaw = e.timestamp as string | undefined;
-        const tsNum = tsRaw ? parseFloat(tsRaw) : NaN;
-        const tsMs = isFinite(tsNum)
-          ? tsNum > 1e12
-            ? tsNum
-            : tsNum * 1000
-          : Date.now();
-        const trade: Trade = {
-          id: `${tsMs}-${assetId}-${e.side ?? ""}`,
-          side: (e.side as "BUY" | "SELL") ?? "BUY",
-          outcome: assetId === yesId ? "yes" : "no",
-          price,
-          size,
-          notionalUsd: price * size,
-          timestampMs: tsMs,
-        };
-        setTrades((prev) => {
-          if (prev.length > 0 && prev[0].id === trade.id) return prev;
-          return [trade, ...prev].slice(0, MAX_ITEMS);
-        });
-      },
-    });
-    return unsub;
-    // depKey covers tokenYes/tokenNo changes; the yesId capture is OK since it's
-    // refreshed every render and the effect closure resets on each re-subscribe.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [depKey]);
+/** The latest fills of this market, both outcomes: what traded before the page
+ *  opened, then new fills as they happen. */
+export function RecentTradesView({
+  conditionId,
+  tokenYes,
+  tokenNo,
+  outcomes,
+}: Props) {
+  const market = useMarketTrades({ conditionId, tokenYes, tokenNo });
+  const trades = market.trades.slice(0, MAX_ITEMS);
 
   if (!tokenYes && !tokenNo) return null;
 
@@ -95,13 +38,16 @@ export function RecentTradesView({ tokenYes, tokenNo }: Props) {
           Recent trades
         </h2>
         <span className="text-[11px] text-muted-2">
-          {trades.length === 0 ? "waiting…" : `${trades.length} live`}
+          {trades.length > 0 ? `last ${trades.length}` : ""}
         </span>
       </div>
       {trades.length === 0 ? (
         <p className="text-[12px] text-muted-2">
-          No fills since you opened this page. Live activity will appear here as
-          orders match.
+          {market.loading
+            ? "Loading trades…"
+            : market.error
+              ? "Couldn't load earlier trades. New ones will appear here as they happen."
+              : "No trades yet. New ones will appear here as they happen."}
         </p>
       ) : (
         <div className="overflow-hidden rounded border border-border/60 bg-background/40">
@@ -135,7 +81,7 @@ export function RecentTradesView({ tokenYes, tokenNo }: Props) {
                       tone,
                     )}
                   >
-                    {t.side} {t.outcome.toUpperCase()}
+                    {t.side} {outcomeName({ outcomes }, t.outcome)}
                   </span>
                   <span className="tabular text-right text-foreground/90">
                     ${t.price.toFixed(3)}

@@ -1,8 +1,17 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { polymarketMarketWs, type WsStatus } from "./polymarketWs";
-import { CLOB_HOST } from "./polymarket";
+import {
+  polymarketMarketWs,
+  type PriceChange,
+  type WsStatus,
+} from "./polymarketWs";
+import {
+  fetchBook,
+  NoOrderBook,
+  parseBookInfo,
+  type BookInfo,
+} from "./marketInfo";
 
 /**
  * Public React hooks over the Polymarket market-data WS singleton.
@@ -12,9 +21,8 @@ import { CLOB_HOST } from "./polymarket";
  *   - asks are sorted DESCENDING by price → best ask is at array[length - 1]
  *
  * Hooks here normalise event payloads, sort levels per the above, and expose
- * stable React state. Internally each hook owns its own copy of book state per
- * tokenId — the singleton WS only dispatches events to subscribers, it doesn't
- * cache books.
+ * stable React state. The singleton WS only dispatches events to subscribers;
+ * it doesn't cache books.
  */
 
 export type Level = { price: string; size: string };
@@ -26,6 +34,11 @@ export type LiveBook = {
   timestamp?: string;
   /** Monotonically increasing version, useful for memo deps. */
   version: number;
+  /** Contract version, minimum size and tick from Polymarket's HTTP reply.
+   *  Null until it arrives (the live feed doesn't carry them). */
+  info: BookInfo | null;
+  /** Polymarket has no book for this token: the market has closed. */
+  closed?: boolean;
 };
 
 export type LiveLastTrade = {
@@ -36,168 +49,161 @@ export type LiveLastTrade = {
   timestamp: number;
 };
 
-type RawChange = { price: string; side: "BUY" | "SELL"; size: string };
+/** Price strings are normalised so "0.640" and "0.64" are one level. */
+type Levels = Map<string, string>;
+const levelKey = (price: string) => String(Number(price));
 
-function sortBids(levels: Map<string, string>): Level[] {
-  return [...levels.entries()]
-    .map(([price, size]) => ({ price, size }))
-    .sort((a, b) => parseFloat(a.price) - parseFloat(b.price));
-}
-
-function sortAsks(levels: Map<string, string>): Level[] {
-  return [...levels.entries()]
-    .map(([price, size]) => ({ price, size }))
-    .sort((a, b) => parseFloat(b.price) - parseFloat(a.price));
-}
-
-function applyPriceChanges(book: LiveBook, changes: RawChange[]): LiveBook {
-  const bids = new Map<string, string>();
-  const asks = new Map<string, string>();
-  for (const lvl of book.bids) bids.set(lvl.price, lvl.size);
-  for (const lvl of book.asks) asks.set(lvl.price, lvl.size);
-  for (const c of changes ?? []) {
-    const target = c.side === "BUY" ? bids : asks;
-    const n = parseFloat(c.size);
-    if (!isFinite(n) || n <= 0) target.delete(c.price);
-    else target.set(c.price, c.size);
+function toLevels(raw: unknown): Levels {
+  const levels: Levels = new Map();
+  for (const l of Array.isArray(raw) ? (raw as Level[]) : []) {
+    if (l?.price && parseFloat(l.size) > 0) levels.set(levelKey(l.price), l.size);
   }
-  return {
-    bids: sortBids(bids),
-    asks: sortAsks(asks),
-    timestamp: book.timestamp,
-    version: book.version + 1,
-  };
+  return levels;
 }
 
-function topBid(book: LiveBook | null): number | null {
+function applyChanges(bids: Levels, asks: Levels, changes: PriceChange[]) {
+  for (const c of changes) {
+    const side = c.side === "BUY" ? bids : asks;
+    if (parseFloat(c.size) > 0) side.set(levelKey(c.price), c.size);
+    else side.delete(levelKey(c.price));
+  }
+}
+
+/** Best level last, on both sides: bids ascending, asks descending. */
+function sorted(levels: Levels, side: "bids" | "asks"): Level[] {
+  const sign = side === "bids" ? 1 : -1;
+  return [...levels.entries()]
+    .map(([price, size]) => ({ price, size }))
+    .sort((a, b) => sign * (parseFloat(a.price) - parseFloat(b.price)));
+}
+
+/** (bid + ask) / 2, or the only side there is. Polymarket writes a missing bid
+ *  as 0 and a missing ask as 1; neither is a price anyone can trade at. */
+export function midOf(bid: number | null, ask: number | null): number | null {
+  const b = bid != null && bid > 0 && bid < 1 ? bid : null;
+  const a = ask != null && ask > 0 && ask < 1 ? ask : null;
+  if (b != null && a != null) return (b + a) / 2;
+  return b ?? a;
+}
+
+export function topBid(book: LiveBook | null): number | null {
   if (!book || book.bids.length === 0) return null;
   const v = parseFloat(book.bids[book.bids.length - 1].price);
   return isFinite(v) ? v : null;
 }
 
-function topAsk(book: LiveBook | null): number | null {
+export function topAsk(book: LiveBook | null): number | null {
   if (!book || book.asks.length === 0) return null;
   const v = parseFloat(book.asks[book.asks.length - 1].price);
   return isFinite(v) ? v : null;
 }
 
-function midFromBook(book: LiveBook | null): number | null {
-  const b = topBid(book);
-  const a = topAsk(book);
-  if (b != null && a != null) return (b + a) / 2;
-  if (b != null) return b;
-  if (a != null) return a;
-  return null;
+export function midFromBook(book: LiveBook | null): number | null {
+  return midOf(topBid(book), topAsk(book));
 }
 
-function bookFromBidsAsks(
-  bids: Level[],
-  asks: Level[],
-  timestamp: string | undefined,
-  version: number,
-): LiveBook {
-  const bidMap = new Map<string, string>();
-  const askMap = new Map<string, string>();
-  for (const l of bids) if (l?.price) bidMap.set(l.price, l.size);
-  for (const l of asks) if (l?.price) askMap.set(l.price, l.size);
-  return {
-    bids: sortBids(bidMap),
-    asks: sortAsks(askMap),
-    timestamp,
-    version,
-  };
-}
+/** Busy markets send dozens of changes a second; the book is redrawn at most
+ *  this often. */
+const BOOK_FLUSH_MS = 250;
 
 /**
- * Live, mutable order book for a single token. Null while loading.
+ * Live order book for a single token. Null while loading.
  *
- * Hybrid load strategy: an HTTP `/book` request gives us the initial snapshot
- * synchronously (well, on the next tick) regardless of how the WS server
- * decides to handle our subscribe message. The WS then layers `price_change`
- * deltas on top. If the WS server ALSO delivers a `book` snapshot we just
- * accept it — the new one wins (with the version reset).
- *
- * This belt-and-braces approach exists because Polymarket's WS doesn't
- * reliably re-deliver a `book` snapshot when a new asset is added via a
- * subsequent subscribe message on an open connection (the first asset works,
- * subsequent ones don't always). Without the HTTP fallback, toggling the
- * order book between YES and NO leaves the second side stuck on a loading
- * spinner forever.
+ * An HTTP `/book` request gives the first snapshot whatever state the socket is
+ * in, along with the market's contract version, tick and minimum size. The
+ * socket then sends changes, and a full book whenever Polymarket re-sends one.
  */
 export function useLiveBook(tokenId: string | null | undefined): LiveBook | null {
   const [book, setBook] = useState<LiveBook | null>(null);
-  // Deltas that arrive on the WS BEFORE the HTTP snapshot lands. Without this,
-  // an early price_change is dropped (book is still null) and then the delayed
-  // snapshot installs the OLDER book, leaving a stale level until it next moves.
-  const pendingChanges = useRef<RawChange[]>([]);
   useEffect(() => {
-    if (!tokenId) {
-      setBook(null);
-      return;
-    }
     setBook(null);
-    pendingChanges.current = [];
+    if (!tokenId) return;
     let cancelled = false;
+    let bids: Levels = new Map();
+    let asks: Levels = new Map();
+    let loaded = false;
+    let info: BookInfo | null = null;
+    let timestamp: string | undefined;
+    let version = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    // Changes that arrive before the first snapshot. The ones newer than the
+    // snapshot are applied on top of it.
+    let early: Array<{ at: number; changes: PriceChange[] }> = [];
 
-    // 1. HTTP snapshot for instant render. Survives WS server quirks.
-    fetch(`${CLOB_HOST}/book?token_id=${encodeURIComponent(tokenId)}`, {
-      cache: "no-store",
-    })
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then((data: { bids?: Level[]; asks?: Level[]; timestamp?: string }) => {
+    function publish() {
+      timer = null;
+      if (cancelled || !loaded) return;
+      setBook({
+        bids: sorted(bids, "bids"),
+        asks: sorted(asks, "asks"),
+        timestamp,
+        version: version++,
+        info,
+      });
+    }
+
+    function publishNow() {
+      if (timer != null) clearTimeout(timer);
+      publish();
+    }
+
+    fetchBook(tokenId)
+      .then((data) => {
         if (cancelled) return;
-        // Only seed if we haven't already got a fresher book from the WS. Replay
-        // any deltas buffered while this fetch was in flight so none are lost.
-        setBook((prev) => {
-          if (prev != null) return prev;
-          let seeded = bookFromBidsAsks(
-            data.bids ?? [],
-            data.asks ?? [],
-            data.timestamp,
-            0,
-          );
-          if (pendingChanges.current.length > 0) {
-            seeded = applyPriceChanges(seeded, pendingChanges.current);
-            pendingChanges.current = [];
+        info = parseBookInfo(data);
+        // The socket may have delivered a full book already; that one is newer.
+        if (!loaded) {
+          bids = toLevels(data.bids);
+          asks = toLevels(data.asks);
+          timestamp = data.timestamp as string | undefined;
+          const at = Number(timestamp) || 0;
+          for (const e of early) {
+            if (e.at > at) applyChanges(bids, asks, e.changes);
           }
-          return seeded;
-        });
+          early = [];
+          loaded = true;
+        }
+        publishNow();
       })
-      .catch(() => {
-        // Network glitch — the WS book event (if/when it comes) will fill in.
+      .catch((e) => {
+        if (cancelled || loaded || !(e instanceof NoOrderBook)) {
+          // No reply. A book from the socket still fills in if there is one.
+          return;
+        }
+        setBook({ bids: [], asks: [], version: version++, info, closed: true });
       });
 
-    // 2. WS for live deltas + any server-delivered book snapshots.
     const unsub = polymarketMarketWs.subscribe([tokenId], {
       onBook: (e) => {
         if (cancelled) return;
-        // A full snapshot supersedes anything we buffered.
-        pendingChanges.current = [];
-        setBook(
-          bookFromBidsAsks(
-            (e.bids as Level[] | undefined) ?? [],
-            (e.asks as Level[] | undefined) ?? [],
-            e.timestamp as string | undefined,
-            0,
-          ),
-        );
+        bids = toLevels(e.bids);
+        asks = toLevels(e.asks);
+        timestamp = e.timestamp as string | undefined;
+        early = [];
+        loaded = true;
+        publishNow();
       },
       onPriceChange: (e) => {
         if (cancelled) return;
-        const changes = (e.changes as RawChange[] | undefined) ?? [];
-        setBook((prev) => {
-          if (!prev) {
-            // No book yet (HTTP seed still in flight) — buffer, don't drop.
-            pendingChanges.current.push(...changes);
-            return prev;
-          }
-          return applyPriceChanges(prev, changes);
-        });
+        const changes = e.changes as PriceChange[];
+        if (!loaded) {
+          early.push({ at: Number(e.timestamp) || 0, changes });
+          return;
+        }
+        applyChanges(bids, asks, changes);
+        timer ??= setTimeout(publish, BOOK_FLUSH_MS);
+      },
+      onTickSizeChange: (e) => {
+        const tickSize = Number(e.new_tick_size);
+        if (cancelled || !info || !(tickSize > 0)) return;
+        info = { ...info, tickSize };
+        publishNow();
       },
     });
 
     return () => {
       cancelled = true;
+      if (timer != null) clearTimeout(timer);
       unsub();
     };
   }, [tokenId]);
@@ -207,9 +213,7 @@ export function useLiveBook(tokenId: string | null | undefined): LiveBook | null
 /** Just the live mid (bid+ask)/2 for a token. */
 export function useLiveMid(tokenId: string | null | undefined): number | null {
   const book = useLiveBook(tokenId);
-  // `book` is a fresh object on every update (applyPriceChanges/bookFromBidsAsks
-  // never mutate in place), so its identity alone is the correct, sufficient
-  // dependency. The extra `book?.version` dep was redundant.
+  // `book` is a fresh object on every update, so its identity is enough.
   return useMemo(() => midFromBook(book), [book]);
 }
 
@@ -252,9 +256,8 @@ export function useLastTrade(
 
 /**
  * Batch hook for the screener: subscribe to many tokens, get a Map of live
- * mids. Books are tracked internally per token; the returned Map identity
- * changes when ANY mid changes, so consumers should `useMemo` for derived
- * arrays of rows.
+ * mids. The returned Map identity changes when ANY mid changes, so consumers
+ * should `useMemo` for derived arrays of rows.
  */
 export function useLiveMidMap(tokenIds: string[]): Map<string, number> {
   const depKey = useMemo(
@@ -287,38 +290,16 @@ export function useLiveMidMap(tokenIds: string[]): Map<string, number> {
       return next;
     });
     let cancelled = false;
-    // Per-token book state lives in this closure, NOT in component state, so
-    // we don't trigger a re-render on every price_change event — only when a
-    // mid actually changes.
-    const localBooks = new Map<string, { bids: Map<string, string>; asks: Map<string, string> }>();
-    // Coalesce mid updates: WS book/price-change events fire many times a second
-    // across the subscribed set. Staging changes and flushing them on a single
-    // timer collapses a burst into ONE setState (one screener re-render + re-sort)
+    // Coalesce mid updates: events fire many times a second across the
+    // subscribed set. Staging changes and flushing them on a single timer
+    // collapses a burst into ONE setState (one screener re-render + re-sort)
     // instead of one per message; at this cadence the live feel is unchanged.
     const FLUSH_MS = 800;
     const pending = new Map<string, number>();
 
-    function recomputeMid(id: string) {
-      if (cancelled) return;
-      const b = localBooks.get(id);
-      if (!b) return;
-      // Best bid = highest price in bids; best ask = lowest in asks.
-      let bestBid: number | null = null;
-      for (const p of b.bids.keys()) {
-        const n = parseFloat(p);
-        if (isFinite(n) && (bestBid == null || n > bestBid)) bestBid = n;
-      }
-      let bestAsk: number | null = null;
-      for (const p of b.asks.keys()) {
-        const n = parseFloat(p);
-        if (isFinite(n) && (bestAsk == null || n < bestAsk)) bestAsk = n;
-      }
-      const mid =
-        bestBid != null && bestAsk != null
-          ? (bestBid + bestAsk) / 2
-          : bestBid ?? bestAsk;
-      if (mid == null) return;
-      pending.set(id, mid);
+    function stage(id: string, bid: number | null, ask: number | null) {
+      const mid = midOf(bid, ask);
+      if (mid != null) pending.set(id, mid);
     }
 
     function flush() {
@@ -339,29 +320,27 @@ export function useLiveMidMap(tokenIds: string[]): Map<string, number> {
 
     const unsub = polymarketMarketWs.subscribe(ids, {
       onBook: (e) => {
-        const id = e.asset_id as string;
-        const bids = new Map<string, string>();
-        const asks = new Map<string, string>();
-        for (const lvl of ((e.bids as Level[] | undefined) ?? [])) {
-          if (lvl?.price) bids.set(lvl.price, lvl.size);
-        }
-        for (const lvl of ((e.asks as Level[] | undefined) ?? [])) {
-          if (lvl?.price) asks.set(lvl.price, lvl.size);
-        }
-        localBooks.set(id, { bids, asks });
-        recomputeMid(id);
+        const prices = (levels: unknown) =>
+          [...toLevels(levels).keys()].map(Number);
+        const bids = prices(e.bids);
+        const asks = prices(e.asks);
+        stage(
+          e.asset_id as string,
+          bids.length > 0 ? Math.max(...bids) : null,
+          asks.length > 0 ? Math.min(...asks) : null,
+        );
       },
+      // Each change carries the best prices after it, so this needs no local
+      // copy of the book. That matters for tokens another component already
+      // subscribed to: Polymarket sends their full book only once.
       onPriceChange: (e) => {
-        const id = e.asset_id as string;
-        const b = localBooks.get(id);
-        if (!b) return;
-        for (const c of ((e.changes as RawChange[] | undefined) ?? [])) {
-          const target = c.side === "BUY" ? b.bids : b.asks;
-          const n = parseFloat(c.size);
-          if (!isFinite(n) || n <= 0) target.delete(c.price);
-          else target.set(c.price, c.size);
-        }
-        recomputeMid(id);
+        const last = (e.changes as PriceChange[]).at(-1);
+        if (last?.best_bid == null || last.best_ask == null) return;
+        stage(
+          e.asset_id as string,
+          parseFloat(last.best_bid),
+          parseFloat(last.best_ask),
+        );
       },
     });
     return () => {
@@ -386,6 +365,8 @@ export type TokenInfo = {
   marketTitle: string;
   marketSlug: string;
   outcome: "yes" | "no";
+  /** What the outcome is called, e.g. "Yes" or "Up". */
+  outcomeName: string;
 };
 
 export type WhaleTrade = {
@@ -395,6 +376,8 @@ export type WhaleTrade = {
   marketTitle: string;
   marketSlug: string;
   outcome: "yes" | "no";
+  /** What the outcome is called, e.g. "Yes" or "Up". */
+  outcomeName: string;
   side: "BUY" | "SELL";
   price: number;
   size: number;
@@ -462,6 +445,7 @@ export function useWhaleFeed(
           marketTitle: info.marketTitle,
           marketSlug: info.marketSlug,
           outcome: info.outcome,
+          outcomeName: info.outcomeName,
           side: (e.side as "BUY" | "SELL") ?? "BUY",
           price,
           size,

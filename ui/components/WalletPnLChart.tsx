@@ -17,6 +17,8 @@ type Props = {
   /** Curve of cumulative realized P&L over time. Empty when no closing
    *  trades exist yet for this wallet. */
   curve: PnlPoint[];
+  /** What to say while there is no curve. */
+  emptyText: string;
 };
 
 /**
@@ -27,7 +29,7 @@ type Props = {
  * Edge case: a single-point curve will still render a flat line; an empty
  * curve renders the placeholder.
  */
-export function WalletPnLChart({ curve }: Props) {
+export function WalletPnLChart({ curve, emptyText }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<"Area"> | null>(null);
@@ -110,8 +112,7 @@ export function WalletPnLChart({ curve }: Props) {
 
   // Lightweight-charts requires strictly ascending UNIQUE timestamps per
   // series. We floor to second precision for the time axis, then dedupe
-  // (keep the LAST value at each second) — belt-and-braces over the
-  // dedup in computeWalletPnl, in case the curve generator changes.
+  // (keep the LAST value at each second), as computeWalletPnl does too.
   const dataPoints = useMemo(() => {
     const bySecond = new Map<number, number>();
     for (const p of curve) {
@@ -166,9 +167,8 @@ export function WalletPnLChart({ curve }: Props) {
     <div className="relative h-56 w-full">
       <div ref={containerRef} className="absolute inset-0" />
       {curve.length === 0 ? (
-        <div className="absolute inset-0 grid place-items-center bg-surface/40 text-[12px] text-muted">
-          No closing trades yet — once this wallet sells positions, the curve
-          will fill in here.
+        <div className="absolute inset-0 grid place-items-center bg-surface/40 px-6 text-center text-[12px] text-muted">
+          {emptyText}
         </div>
       ) : null}
     </div>

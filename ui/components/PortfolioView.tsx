@@ -1,39 +1,38 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  Download,
+  ExternalLink,
   Loader2,
   RefreshCw,
-  ExternalLink,
-  Download,
   Search,
   X,
   XCircle,
 } from "lucide-react";
-import { toast } from "sonner";
-import { useAccount, useWalletClient } from "wagmi";
-import { useClobSession } from "@/lib/useClobSession";
-import { useMarketLookup } from "@/lib/useMarketLookup";
-import { useUserPositions, type Position } from "@/lib/useUserPositions";
-import { openDepositDialog } from "@/lib/depositDialog";
-import { classifyFakFill, placeMarketOrder, Side } from "@/lib/polymarket";
-import { classifyProxy } from "@/lib/polymarketDerive";
-import { redeemGasless } from "@/lib/redeem";
 import { cn } from "@/lib/cn";
 import { csvFilename, downloadCsv, toCsv } from "@/lib/csv";
+import { stageOf, type Position } from "@/lib/dataApi";
 import {
   fmtAgoWithSuffix,
-  fmtCloseIn,
   fmtPctSigned,
   fmtUSD,
   fmtUSDSigned,
-  urgencyForEnd,
+  positionCloses,
 } from "@/lib/format";
+import { canClaim, claimableUsd } from "@/lib/redeem";
+import { useClobSession } from "@/lib/useClobSession";
+import { useMarketLookup } from "@/lib/useMarketLookup";
+import { usePositionActions, type PositionActions } from "@/lib/usePositionActions";
+import { useUserPositions } from "@/lib/useUserPositions";
+import { LowOfferDialog } from "./LowOfferDialog";
+import { MarketLink } from "./MarketLink";
+import { MobilePositionList } from "./MobilePositionList";
+import { PositionButton } from "./PositionButton";
+import { SessionNotice } from "./SessionNotice";
+import { SortableTh, Td, Th, type SortDir } from "./ui/DataTable";
 import { EmptyState } from "./ui/EmptyState";
 import { LoadingState } from "./ui/LoadingState";
-import { SortableTh, Td, Th } from "./ui/DataTable";
-import type { SortDir } from "./ui/DataTable";
-import { MobilePositionList } from "./MobilePositionList";
 
 type SortKey =
   | "market"
@@ -45,84 +44,24 @@ type SortKey =
   | "pnl"
   | "endDate";
 
-// Position type + the shared polling store live in lib/useUserPositions.
-
-// All number/date formatting comes from lib/format. Aliases below map the
-// in-file shorthand we use in JSX to the canonical names — saves clutter
-// at call sites without forcing a rename of every old reference.
-const fmtSignedUSD = fmtUSDSigned;
-const fmtPct = fmtPctSigned;
-const fmtDate = fmtCloseIn;
-const fmtAgo = fmtAgoWithSuffix;
+const sum = (positions: Position[], key: "currentValue" | "cashPnl") =>
+  positions.reduce((s, p) => s + p[key], 0);
 
 export function PortfolioView() {
   const session = useClobSession();
-  const funder = session.funderAddress;
-  const { address: eoa } = useAccount();
-  const { data: walletClient } = useWalletClient();
-  // Positions come from the shared store (one poll per funder, fanned out to
-  // every consumer). `state` is a thin shim so the existing `state.positions`
-  // read sites don't need touching.
-  const { positions, loading, error, fetchedAt, refresh } =
-    useUserPositions(funder);
-  const state = { positions, loading, error, fetchedAt };
-  // Default sort: best winners on top — what most traders want first.
+  const { positions, loading, error, fetchedAt, refresh } = useUserPositions(
+    session.funderAddress,
+  );
+  const actions = usePositionActions(refresh);
+  // Best winners on top.
   const [sortKey, setSortKey] = useState<SortKey>("pnl");
   const [sortDir, setSortDir] = useState<SortDir>("desc");
-  // `closing` tracks per-position close-in-flight so the row buttons can
-  // show a spinner and we can prevent double-submits. Keyed by asset id.
-  const [closing, setClosing] = useState<Set<string>>(() => new Set());
-  // `closeAllConfirm` gates the bulk-close action behind a confirmation
-  // panel. null = closed; "review" = panel shown; "running" = in-flight.
-  const [closeAllMode, setCloseAllMode] = useState<
-    null | "review" | "running"
-  >(null);
-  // Live progress during a bulk close.
-  const [bulkProgress, setBulkProgress] = useState<{
-    done: number;
-    failed: number;
-    total: number;
-  } | null>(null);
-  // Asset ids currently being redeemed through the relayer ("*" = batch-all),
-  // so buttons can spin and double-submits are blocked.
-  const [redeeming, setRedeeming] = useState<Set<string>>(() => new Set());
-  // Which EOA the deploy's relayer key is scoped to (the relayer rejects
-  // submissions from any other signer). undefined = not checked yet;
-  // null = relayer dark/unreachable. Only the matching wallet gets the
-  // in-app gasless button — everyone else links out to Polymarket.
-  const [relayerAuthAddr, setRelayerAuthAddr] = useState<
-    string | null | undefined
-  >(undefined);
-  useEffect(() => {
-    if (relayerAuthAddr !== undefined) return;
-    let cancelled = false;
-    fetch("/api/relay/auth-address")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: { address?: string } | null) => {
-        if (!cancelled)
-          setRelayerAuthAddr(d?.address ? d.address.toLowerCase() : null);
-      })
-      .catch(() => {
-        if (!cancelled) setRelayerAuthAddr(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [relayerAuthAddr]);
-  const canInAppRedeem =
-    !!relayerAuthAddr && !!eoa && eoa.toLowerCase() === relayerAuthAddr;
   const [query, setQuery] = useState("");
-  // Tick once a second so the "Updated Xs ago" label stays fresh between
-  // auto-refresh ticks. Cheap — one re-render per second, no network.
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, []);
+  // Positions that settled at zero stay in the account forever, so they are
+  // left out until asked for.
+  const [showDone, setShowDone] = useState(false);
+  const [confirmingCloseAll, setConfirmingCloseAll] = useState(false);
 
-  // Toggle direction when clicking the same column; switch to that column
-  // with a sensible default direction otherwise (descending for numeric,
-  // ascending for text/date).
   function setSort(next: SortKey) {
     if (next === sortKey) {
       setSortDir((d) => (d === "asc" ? "desc" : "asc"));
@@ -132,887 +71,564 @@ export function PortfolioView() {
     setSortDir(next === "market" || next === "endDate" ? "asc" : "desc");
   }
 
-  const summary = useMemo(() => {
-    if (!state.positions) return null;
-    let count = 0;
-    let totalValue = 0;
-    let totalPnl = 0;
-    let redeemable = 0;
-    for (const p of state.positions) {
-      count++;
-      if (isFinite(p.currentValue)) totalValue += p.currentValue;
-      if (isFinite(p.cashPnl)) totalPnl += p.cashPnl;
-      if (p.redeemable) redeemable++;
-    }
-    return { count, totalValue, totalPnl, redeemable };
-  }, [state.positions]);
+  const { open, won, done } = useMemo(() => {
+    const by = { open: [], won: [], done: [] } as Record<
+      "open" | "won" | "done",
+      Position[]
+    >;
+    for (const p of positions ?? []) by[stageOf(p)].push(p);
+    return by;
+  }, [positions]);
 
-  const sortedPositions = useMemo(() => {
-    if (!state.positions) return null;
-    const q = query.trim().toLowerCase();
-    const filtered = q
-      ? state.positions.filter((p) => p.title.toLowerCase().includes(q))
-      : state.positions;
-    const arr = [...filtered];
-    const dir = sortDir === "asc" ? 1 : -1;
-    const cmpNum = (a: number, b: number) => (a - b) * dir;
-    arr.sort((a, b) => {
-      switch (sortKey) {
-        case "market":
-          return a.title.localeCompare(b.title) * dir;
-        case "side":
-          // Yes < No alphabetically — fine as a deterministic group sort.
-          return a.outcome.localeCompare(b.outcome) * dir;
-        case "shares":
-          return cmpNum(a.size, b.size);
-        case "avgPrice":
-          return cmpNum(a.avgPrice, b.avgPrice);
-        case "curPrice":
-          return cmpNum(a.curPrice, b.curPrice);
-        case "value":
-          return cmpNum(a.currentValue, b.currentValue);
-        case "pnl":
-          return cmpNum(a.cashPnl, b.cashPnl);
-        case "endDate": {
-          // Missing endDate sorts to the very end regardless of direction —
-          // those positions aren't bound by a closing date.
-          const ta = a.endDate ? Date.parse(a.endDate) : Number.NaN;
-          const tb = b.endDate ? Date.parse(b.endDate) : Number.NaN;
-          if (Number.isNaN(ta) && Number.isNaN(tb)) return 0;
-          if (Number.isNaN(ta)) return 1;
-          if (Number.isNaN(tb)) return -1;
-          return (ta - tb) * dir;
-        }
-        default:
-          return 0;
-      }
-    });
-    return arr;
-  }, [state.positions, sortKey, sortDir, query]);
-
-  const totalLoaded = state.positions?.length ?? 0;
-  const shownCount = sortedPositions?.length ?? 0;
-  const filterActive = query.trim().length > 0;
-
-  // Look up tickSize + negRisk for every position's token so we can submit
-  // valid market sells. The hook batches into one /api/markets/by-token call
-  // and caches across re-renders.
-  const tokenIds = useMemo(
-    () => (state.positions ?? []).map((p) => p.asset).filter(Boolean),
-    [state.positions],
+  const listed = useMemo(
+    () => (showDone ? [...open, ...won, ...done] : [...open, ...won]),
+    [open, won, done, showDone],
   );
-  const tokenLookup = useMarketLookup(tokenIds);
+  const shown = useMemo(
+    () => sortPositions(listed, query, sortKey, sortDir),
+    [listed, query, sortKey, sortDir],
+  );
 
-  // Close ONE position with a Fill-and-Kill market sell. Pulls tickSize from
-  // the lookup (defaults to 0.01 when the market isn't in our snapshot —
-  // most binary markets use 0.01 and the SDK will reject if wrong, so we
-  // surface that as a toast error). Builder code rides on every order via
-  // placeMarketOrder.
-  //
-  // "placed" = order accepted and matched something (fully or partially — we
-  // can't tell from the response, see closeOne body). "nofill" = accepted but
-  // matched nothing. "failed" = rejected/errored. The bulk sweep aggregates
-  // these so it never reports "Closed all" over unverified/partial fills.
-  type CloseResult = "placed" | "nofill" | "failed";
-  async function closeOne(p: Position): Promise<CloseResult> {
-    if (!session.client) {
-      toast.error("Sign in to close positions.");
-      return "failed";
-    }
-    // A redeemable position is in a *resolved* market — there is no order book
-    // to sell into, so a market-sell can't work (the CLOB rejects the ~$1.00
-    // price). Redeeming is the only path; send the user to Polymarket to claim.
-    if (p.redeemable) {
-      toast.info(
-        "This market has resolved — redeem it to claim your winnings, not close it.",
-        { duration: 6000 },
-      );
-      return "failed";
-    }
-    if (closing.has(p.asset)) return "failed";
-    setClosing((s) => new Set(s).add(p.asset));
-    // Never declare a tick size here: our snapshot's gamma ticks are stale
-    // for some markets (a BTC daily carried 0.01 while the CLOB's real tick
-    // was 0.001), and a wrong declared tick makes the SDK reject valid book
-    // prices ("invalid price (0.999), max: 0.99"). Omitting it lets the SDK
-    // fetch the authoritative tick per token — with the true tick, the
-    // book-derived price always validates, so no band-edge clamp is needed.
-    const negRisk = tokenLookup[p.asset]?.negRisk ?? !!p.negativeRisk;
-    const toastId = toast.loading(
-      `Closing ${p.size.toFixed(2)} ${p.outcome.toUpperCase()} of ${p.title.slice(0, 60)}…`,
+  const pages = useMarketLookup(open.map((p) => p.asset));
+  const hasPage = (p: Position) => p.asset in pages;
+
+  if (!session.funderAddress) {
+    return <SessionNotice session={session} what="positions" />;
+  }
+  if (!positions) {
+    return (
+      <div className="mt-8">
+        {error ? (
+          <EmptyState
+            title="Couldn't load your positions"
+            body={error}
+            tone="error"
+            cta={<PlainButton onClick={refresh}>Try again</PlainButton>}
+          />
+        ) : (
+          <LoadingState
+            variant="panel"
+            title="Loading your positions…"
+            body="Fetching them from Polymarket."
+          />
+        )}
+      </div>
     );
-    try {
-      const resp = await placeMarketOrder({
-        client: session.client,
-        tokenID: p.asset,
-        amount: p.size,
-        side: Side.SELL,
-        negRisk,
-      });
-      if (resp && typeof resp === "object" && (resp as { success?: boolean }).success === false) {
-        throw new Error(
-          (resp as { errorMsg?: string }).errorMsg || "order rejected",
-        );
-      }
-      // A FAK fills whatever depth exists and kills the remainder, so it may be
-      // a PARTIAL fill. We deliberately DON'T claim a closed amount from the
-      // response — makingAmount is a 6dp fixed-point string, but the refreshed
-      // portfolio (the dispatched refetch below) is the authoritative residual,
-      // so scaling it buys nothing and risks a wrong "partial" claim. We take
-      // only the coarse matched-anything? signal (see classifyFakFill).
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("auspex:order-placed"));
-      }
-      if (classifyFakFill(resp) === "nofill") {
-        toast.error(
-          "No liquidity to fill this close right now — check your portfolio; your position should be unchanged. Try again as the book refreshes.",
-          { id: toastId, duration: 8000 },
-        );
-        return "nofill";
-      }
-      // Order accepted and something matched (or fill size is unreadable). Don't
-      // assert full closure — the refreshed portfolio shows any residual.
-      toast.success(
-        `Close order placed — ${p.outcome.toUpperCase()} · ${p.title.slice(0, 40)}. Updating your position…`,
-        { id: toastId, duration: 5000 },
-      );
-      return "placed";
-    } catch (e) {
-      const msg = (e as Error).message ?? "unknown error";
-      // With the SDK resolving the market's true tick, a price-band rejection
-      // means it couldn't derive a fillable in-band price — in practice an
-      // empty or one-sided book on a market that's about to settle.
-      const priceBand = /invalid price|min:\s*0\.0+1|max:\s*0\.9/i.test(msg);
-      toast.error(
-        priceBand
-          ? "Couldn't price this close — the order book looks empty. If the market just resolved, it'll show Redeem here shortly."
-          : `Couldn't close: ${msg}`,
-        { id: toastId, duration: 8000 },
-      );
-      return "failed";
-    } finally {
-      setClosing((s) => {
-        const next = new Set(s);
-        next.delete(p.asset);
-        return next;
-      });
-    }
   }
 
-  // Sequentially market-sell every open position. Sequential (not parallel)
-  // so we don't flood the CLOB with N concurrent FAK orders and risk rate
-  // limits or partial-fill weirdness when the same trader sells across
-  // multiple markets in one second. Reports running progress so the user
-  // can see it actually working on large portfolios.
-  async function closeAll() {
-    const all = state.positions ?? [];
-    // Resolved (redeemable) positions can't be sold — exclude them from the
-    // sweep so they don't count as "failed". They're claimed via Redeem.
-    const positions = all.filter((p) => !p.redeemable);
-    const skipped = all.length - positions.length;
-    if (positions.length === 0) {
-      if (skipped > 0) {
-        toast.info(
-          `Nothing to close — ${skipped} resolved position${skipped === 1 ? "" : "s"} can only be redeemed on Polymarket.`,
-          { duration: 6000 },
-        );
-      }
-      return;
-    }
-    setCloseAllMode("running");
-    setBulkProgress({ done: 0, failed: 0, total: positions.length });
-    // Aggregate the HONEST per-position outcomes. We can't verify full-vs-partial
-    // from the order response, so we never assert "closed all" — a placed order
-    // means it matched something; the refreshed portfolio shows any residual.
-    let placed = 0;
-    let nofill = 0;
-    let failed = 0;
-    for (const p of positions) {
-      const res = await closeOne(p);
-      if (res === "placed") placed += 1;
-      else if (res === "nofill") nofill += 1;
-      else failed += 1;
-      // Progress bar counts orders that landed a fill (excludes no-fill/failed).
-      setBulkProgress({ done: placed, failed: failed + nofill, total: positions.length });
-    }
-    setCloseAllMode(null);
-    setBulkProgress(null);
-    const tail = skipped > 0 ? ` (${skipped} resolved — redeem separately)` : "";
-    if (failed === 0 && nofill === 0) {
-      // Every order matched something. Still don't claim full closure — partial
-      // fills are indistinguishable here, so point the user at their portfolio.
-      toast.success(
-        `Placed ${placed} close order${placed === 1 ? "" : "s"} — any partial fills will still show a balance in your portfolio.${tail}`,
-        { duration: 6000 },
-      );
-    } else {
-      const parts = [`${placed} placed`];
-      if (nofill > 0) parts.push(`${nofill} no liquidity`);
-      if (failed > 0) parts.push(`${failed} failed`);
-      toast.warning(`Close sweep: ${parts.join(", ")}. Check your portfolio for any remaining balance.${tail}`, {
-        duration: 8000,
-      });
-    }
+  const doneToggle =
+    done.length > 0 ? (
+      <button
+        type="button"
+        onClick={() => setShowDone((v) => !v)}
+        className="text-[12px] text-accent hover:underline"
+      >
+        {showDone
+          ? "Hide positions worth nothing"
+          : `Show ${done.length} position${done.length === 1 ? "" : "s"} worth nothing`}
+      </button>
+    ) : null;
+
+  if (listed.length === 0) {
+    return (
+      <div className="mt-8">
+        <EmptyState
+          title="No open positions"
+          body="Shares you buy appear here."
+          cta={doneToggle}
+        />
+      </div>
+    );
   }
 
-  // Claim resolved positions gaslessly through the relayer, signed by the
-  // connected wallet, executed as the funder. Falls back to Polymarket's own
-  // portfolio page when we can't run the flow (no wallet, unknown account
-  // type, relayer not configured on this deploy).
-  async function redeemPositions(targets: Position[], batchKey: string) {
-    const list = targets.filter((p) => p.redeemable);
-    if (list.length === 0) return;
-    if (redeeming.size > 0) return; // one relayed batch at a time
-    const fallback = () =>
-      window.open(
-        "https://polymarket.com/portfolio",
-        "_blank",
-        "noopener,noreferrer",
-      );
-    if (!walletClient || !eoa || !funder) {
-      toast.error("Connect your wallet to redeem.");
-      return;
-    }
-    const proxyType = classifyProxy(eoa, funder as `0x${string}`);
-    if (!proxyType) {
-      // Funder isn't derivable from this wallet (e.g. watching another
-      // account) — we can't sign for it; claim on Polymarket instead.
-      toast.info(
-        "This account can't be redeemed from the connected wallet — opening Polymarket to claim.",
-        { duration: 6000 },
-      );
-      fallback();
-      return;
-    }
-    const marks = new Set(list.map((p) => p.asset));
-    marks.add(batchKey);
-    setRedeeming(marks);
-    const total = list.reduce(
-      (s, p) => s + (isFinite(p.currentValue) ? p.currentValue : 0),
-      0,
-    );
-    const toastId = toast.loading(
-      `Claiming ${list.length} resolved position${list.length === 1 ? "" : "s"} (~${fmtUSD(total)}) — sign in your wallet…`,
-    );
-    try {
-      const res = await redeemGasless({
-        walletClient,
-        funder,
-        proxyType,
-        positions: list,
-      });
-      toast.success(
-        `Redeemed ~${fmtUSD(total)} to your Polymarket account — gas free.`,
-        {
-          id: toastId,
-          duration: 8000,
-          action: res.transactionHash
-            ? {
-                label: "View tx",
-                onClick: () =>
-                  window.open(
-                    `https://polygonscan.com/tx/${res.transactionHash}`,
-                    "_blank",
-                    "noopener,noreferrer",
-                  ),
-              }
-            : undefined,
-        },
-      );
-      // data-api lags the chain a little; refresh now and again shortly.
-      refresh();
-      setTimeout(() => refresh(), 12_000);
-    } catch (e) {
-      const msg = (e as Error).message ?? "unknown error";
-      if (/503|not configured/i.test(msg)) {
-        toast.info(
-          "Gasless redemption isn't enabled on this deploy — opening Polymarket to claim.",
-          { id: toastId, duration: 6000 },
-        );
-        fallback();
-      } else if (/does not match auth/i.test(msg)) {
-        // Relayer key is scoped to one signer; this wallet isn't it.
-        toast.info(
-          "Gasless claiming isn't available for this wallet yet — opening Polymarket to claim (free there too, they cover gas).",
-          { id: toastId, duration: 7000 },
-        );
-        fallback();
-      } else {
-        toast.error(`Couldn't redeem: ${msg}`, { id: toastId, duration: 9000 });
-      }
-    } finally {
-      setRedeeming(new Set());
-    }
-  }
-
-  if (session.status === "disabled") {
-    return (
-      <div className="mt-8">
-        <EmptyState
-          title="Trading isn't enabled on this deploy"
-          body="The screener still works — head back to the home page to browse markets."
-        />
-      </div>
-    );
-  }
-  if (session.status === "loading") {
-    return (
-      <div className="mt-8">
-        <LoadingState
-          variant="panel"
-          title="Connecting…"
-          body="Setting up the wallet connection."
-        />
-      </div>
-    );
-  }
-  if (session.status === "unconnected") {
-    return (
-      <div className="mt-8">
-        <EmptyState
-          title="Connect your wallet to see positions"
-          body="Use the Connect button in the top-right. Your wallet signs everything — Auspex never takes custody."
-        />
-      </div>
-    );
-  }
-  if (session.status === "no-funder") {
-    return (
-      <div className="mt-8">
-        <EmptyState
-          title="One more step — link your Polymarket account"
-          body="We'll auto-detect it from your connected wallet, or you can paste the address. Takes a few seconds."
-          cta={
-            <button
-              type="button"
-              onClick={openDepositDialog}
-              className="inline-flex items-center gap-1.5 rounded-md border border-accent/40 bg-accent/15 px-3 py-1.5 text-[13px] font-semibold text-accent hover:bg-accent/25"
-            >
-              Link account
-            </button>
-          }
-        />
-      </div>
-    );
-  }
-  if (state.loading && !state.positions) {
-    return (
-      <div className="mt-8">
-        <LoadingState
-          variant="panel"
-          title="Pulling your positions…"
-          body="Fetching from Polymarket. This usually takes a second."
-        />
-      </div>
-    );
-  }
-  if (state.error) {
-    return (
-      <div className="mt-8">
-        <EmptyState
-          title="Couldn't load your positions"
-          body={state.error}
-          tone="error"
-        />
-      </div>
-    );
-  }
-  if (!state.positions || state.positions.length === 0) {
-    return (
-      <div className="mt-8">
-        <EmptyState
-          title="No open positions yet"
-          body="Place a YES or NO order from the screener and any filled shares will appear here. Closed-out positions (net zero) drop off — only outcomes you currently hold show up."
-        />
-      </div>
-    );
-  }
+  const openValue = sum(open, "currentValue");
+  const pnl = fmtUSDSigned(sum(open, "cashPnl"));
+  const { sellingAll } = actions;
 
   return (
     <div className="mt-6">
+      {actions.lowOffer ? (
+        <LowOfferDialog
+          offer={actions.lowOffer}
+          onAnswer={actions.answerLowOffer}
+        />
+      ) : null}
       <div className="mb-3 flex flex-wrap items-center gap-3 rounded-md border border-border bg-surface/40 px-3 py-2">
-        {summary ? (
+        <Stat label="Open positions" value={open.length.toLocaleString()} />
+        <Dot />
+        <Stat label="Worth now" value={fmtUSD(openValue)} />
+        <Dot />
+        <Stat
+          label="Unrealized P&L"
+          value={`${pnl.sign > 0 ? "+" : ""}${pnl.text}`}
+          tone={pnl.sign > 0 ? "emerald" : pnl.sign < 0 ? "rose" : "neutral"}
+        />
+        {won.length > 0 ? (
           <>
-            <Stat
-              label={filterActive ? "Shown" : "Positions"}
-              value={
-                filterActive
-                  ? `${shownCount.toLocaleString()} / ${summary.count.toLocaleString()}`
-                  : summary.count.toLocaleString()
-              }
-            />
-            <span className="text-border-strong" aria-hidden="true">·</span>
-            <Stat label="Mark value" value={fmtUSD(summary.totalValue)} />
-            <span className="text-border-strong" aria-hidden="true">·</span>
-            <Stat
-              label="Unrealized P&L"
-              value={fmtSignedUSD(summary.totalPnl).text}
-              tone={
-                summary.totalPnl > 0
-                  ? "emerald"
-                  : summary.totalPnl < 0
-                    ? "rose"
-                    : "neutral"
-              }
-            />
-            {summary.redeemable > 0 ? (
-              <>
-                <span className="text-border-strong" aria-hidden="true">·</span>
-                {canInAppRedeem ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      redeemPositions(
-                        (state.positions ?? []).filter((p) => p.redeemable),
-                        "*",
-                      )
-                    }
-                    disabled={redeeming.size > 0}
-                    title="Claim all settled markets — signed by your wallet, gas paid by Auspex"
-                    className="inline-flex items-center gap-1.5 rounded-md border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 text-[12px] font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    {redeeming.has("*") ? (
-                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                    ) : null}
-                    Redeem {summary.redeemable} — gas free
-                  </button>
-                ) : (
-                  <a
-                    href="https://polymarket.com/portfolio"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title="Open Polymarket to claim your settled markets"
-                    className="inline-flex items-center gap-1.5 rounded-md border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 text-[12px] font-semibold text-emerald-200 hover:bg-emerald-500/25"
-                  >
-                    Redeem {summary.redeemable} on Polymarket
-                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                  </a>
-                )}
-              </>
-            ) : null}
+            <Dot />
+            <RedeemAll positions={won} actions={actions} />
           </>
         ) : null}
-        {state.fetchedAt ? (
-          <span
-            className="text-[10px] text-muted-2 tabular"
-            title={new Date(state.fetchedAt).toLocaleTimeString()}
-          >
-            Updated {fmtAgo(now - state.fetchedAt)}
-          </span>
-        ) : null}
+        <UpdatedAgo at={fetchedAt} />
         <div className="ml-auto flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setCloseAllMode("review")}
-            disabled={
-              !state.positions ||
-              state.positions.length === 0 ||
-              closeAllMode === "running" ||
-              session.status !== "ready"
-            }
-            title={`Market-sell all ${state.positions?.length ?? 0} open positions in one go`}
+            onClick={() => setConfirmingCloseAll(true)}
+            disabled={open.length === 0 || !actions.canSell}
             className="inline-flex items-center gap-1 rounded-md border border-rose-400/40 bg-rose-500/10 px-2 py-1 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-40"
           >
-            {closeAllMode === "running" ? (
+            {sellingAll ? (
               <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
             ) : (
               <XCircle className="h-3 w-3" aria-hidden="true" />
             )}
-            {closeAllMode === "running" && bulkProgress
-              ? `Closing ${bulkProgress.done + bulkProgress.failed} / ${bulkProgress.total}…`
+            {sellingAll
+              ? `Closing ${sellingAll.done} / ${sellingAll.total}…`
               : "Close all"}
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (!state.positions || state.positions.length === 0) return;
-              const headers = [
-                "market",
-                "outcome",
-                "shares",
-                "avg_price",
-                "current_price",
-                "current_value_usdc",
-                "cash_pnl_usdc",
-                "percent_pnl",
-                "redeemable",
-                "end_date",
-                "slug",
-                "asset",
-                "condition_id",
-              ];
-              const rows = state.positions.map((p) => [
-                p.title,
-                p.outcome,
-                p.size,
-                p.avgPrice,
-                p.curPrice,
-                p.currentValue,
-                p.cashPnl,
-                p.percentPnl,
-                p.redeemable,
-                p.endDate ?? "",
-                p.slug,
-                p.asset,
-                p.conditionId,
-              ]);
-              downloadCsv(csvFilename("positions"), toCsv(headers, rows));
-            }}
-            disabled={!state.positions || state.positions.length === 0}
-            title="Download positions as a CSV file"
-            className="inline-flex items-center gap-1 rounded-md border border-border-strong bg-surface px-2 py-1 text-[11px] font-medium text-muted hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-          >
+          <PlainButton onClick={() => exportCsv(positions)}>
             <Download className="h-3 w-3" aria-hidden="true" />
             Export CSV
-          </button>
-          <button
-            type="button"
-            onClick={() => refresh()}
-            disabled={state.loading}
-            className="inline-flex items-center gap-1 rounded-md border border-border-strong bg-surface px-2 py-1 text-[11px] font-medium text-muted hover:bg-surface-2 hover:text-foreground disabled:opacity-50"
-          >
-            {state.loading ? (
+          </PlainButton>
+          <PlainButton onClick={refresh} disabled={loading}>
+            {loading ? (
               <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
             ) : (
               <RefreshCw className="h-3 w-3" aria-hidden="true" />
             )}
             Refresh
-          </button>
+          </PlainButton>
         </div>
       </div>
 
-      {closeAllMode === "review" && state.positions && state.positions.length > 0 ? (
+      {confirmingCloseAll ? (
         <div className="mb-4 rounded-md border border-rose-400/40 bg-rose-500/10 p-3">
-          <div className="flex items-start gap-2">
-            <XCircle
-              className="mt-0.5 h-4 w-4 shrink-0 text-rose-300"
-              aria-hidden="true"
-            />
-            <div className="min-w-0 flex-1">
-              <div className="text-[12px] font-semibold text-rose-200">
-                Close all positions at market?
-              </div>
-              <p className="mt-1 text-[12px] text-rose-100/90">
-                Auspex will market-sell each of your {state.positions.length}{" "}
-                open positions, one at a time. Estimated total proceeds:{" "}
-                <span className="font-semibold tabular">
-                  {fmtUSD(
-                    state.positions.reduce(
-                      (s, p) => s + (isFinite(p.currentValue) ? p.currentValue : 0),
-                      0,
-                    ),
-                  )}
-                </span>
-                . Actual fills depend on each market's live order book — thin
-                books may fill at worse prices than the displayed mid.
-              </p>
-              <div className="mt-3 flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setCloseAllMode(null)}
-                  className="rounded-md border border-border-strong bg-surface px-3 py-1.5 text-[12px] font-medium text-muted hover:bg-surface-2 hover:text-foreground"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={closeAll}
-                  className="inline-flex items-center gap-1 rounded-md border border-rose-400/60 bg-rose-500/20 px-3 py-1.5 text-[12px] font-semibold text-rose-100 hover:bg-rose-500/30"
-                >
-                  <XCircle className="h-3 w-3" aria-hidden="true" />
-                  Confirm — close all
-                </button>
-              </div>
-            </div>
+          <div className="text-[12px] font-semibold text-rose-200">
+            Close all {open.length} open positions?
+          </div>
+          <p className="mt-1 text-[12px] text-rose-100/90">
+            Auspex sells them one after the other at the market price. They are
+            worth about{" "}
+            <span className="tabular font-semibold">{fmtUSD(openValue)}</span>{" "}
+            now. A position stays open when buyers pay much less than the value
+            shown.
+          </p>
+          <div className="mt-3 flex items-center gap-2">
+            <PlainButton onClick={() => setConfirmingCloseAll(false)}>
+              Cancel
+            </PlainButton>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmingCloseAll(false);
+                actions.sellAll(open);
+              }}
+              className="inline-flex items-center gap-1 rounded-md border border-rose-400/60 bg-rose-500/20 px-3 py-1.5 text-[12px] font-semibold text-rose-100 hover:bg-rose-500/30"
+            >
+              <XCircle className="h-3 w-3" aria-hidden="true" />
+              Close all
+            </button>
           </div>
         </div>
       ) : null}
 
-      {totalLoaded > 4 ? (
-        <div className="mb-3">
-          <div className="relative max-w-sm">
-            <Search
-              className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-2"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter positions by market…"
-              aria-label="Filter positions by market"
-              className="w-full rounded-md border border-border-strong bg-surface px-7 py-1.5 text-[12px] text-foreground placeholder:text-muted-2 focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent/40"
-            />
-            {query ? (
-              <button
-                type="button"
-                onClick={() => setQuery("")}
-                aria-label="Clear search"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-2 hover:bg-surface-2 hover:text-foreground"
-              >
-                <X className="h-3 w-3" aria-hidden="true" />
-              </button>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
-
-      {filterActive && shownCount === 0 ? (
-        <div className="rounded-md border border-border bg-surface/40 px-6 py-10 text-center">
-          <p className="text-sm text-muted">
-            No positions match your filter.{" "}
+      {listed.length > 4 ? (
+        <div className="relative mb-3 max-w-sm">
+          <Search
+            className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-2"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter positions by market…"
+            aria-label="Filter positions by market"
+            className="w-full rounded-md border border-border-strong bg-surface px-7 py-1.5 text-[12px] text-foreground placeholder:text-muted-2 focus:border-accent focus:outline-none focus:ring-1 focus:ring-accent/40"
+          />
+          {query ? (
             <button
               type="button"
               onClick={() => setQuery("")}
-              className="text-accent hover:underline"
+              aria-label="Clear search"
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-2 hover:bg-surface-2 hover:text-foreground"
             >
-              Clear search
+              <X className="h-3 w-3" aria-hidden="true" />
             </button>
-          </p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {shown.length === 0 ? (
+        <div className="rounded-md border border-border bg-surface/40 px-6 py-10 text-center text-sm text-muted">
+          No positions match your filter.{" "}
+          <button
+            type="button"
+            onClick={() => setQuery("")}
+            className="text-accent hover:underline"
+          >
+            Clear search
+          </button>
         </div>
       ) : (
-      <>
-      <MobilePositionList
-        positions={sortedPositions ?? []}
-        onClose={(asset) => {
-          const pos = (sortedPositions ?? []).find((p) => p.asset === asset);
-          if (pos) closeOne(pos);
-        }}
-        closing={closing}
-        closeDisabled={closeAllMode === "running" || session.status !== "ready"}
-        onRedeem={
-          canInAppRedeem
-            ? (asset) => {
-                const pos = (sortedPositions ?? []).find(
-                  (p) => p.asset === asset,
-                );
-                if (pos) redeemPositions([pos], pos.asset);
-              }
-            : undefined
-        }
-        redeeming={redeeming}
-      />
-      <div className="hidden sm:block overflow-x-auto rounded-md border border-border bg-surface/20">
-        <table className="w-full min-w-[1080px] border-separate border-spacing-0 text-sm">
-          <thead>
-            <tr>
-              <SortableTh sortKey="market" current={sortKey} dir={sortDir} onClick={setSort}>Market</SortableTh>
-              <SortableTh sortKey="side" current={sortKey} dir={sortDir} onClick={setSort}>Side</SortableTh>
-              <SortableTh sortKey="shares" current={sortKey} dir={sortDir} onClick={setSort}>Shares</SortableTh>
-              <SortableTh sortKey="avgPrice" current={sortKey} dir={sortDir} onClick={setSort}>Avg</SortableTh>
-              <SortableTh sortKey="curPrice" current={sortKey} dir={sortDir} onClick={setSort}>Current</SortableTh>
-              <SortableTh sortKey="value" current={sortKey} dir={sortDir} onClick={setSort}>Value</SortableTh>
-              <SortableTh sortKey="pnl" current={sortKey} dir={sortDir} onClick={setSort}>P&amp;L</SortableTh>
-              <SortableTh sortKey="endDate" current={sortKey} dir={sortDir} onClick={setSort}>Closes</SortableTh>
-              <Th />
-            </tr>
-          </thead>
-          <tbody>
-            {(sortedPositions ?? []).map((p) => {
-              const isYes = p.outcome.toLowerCase() === "yes";
-              const pnl = fmtSignedUSD(p.cashPnl);
-              return (
-                <tr
-                  key={`${p.conditionId}-${p.asset}`}
-                  className="border-b border-border hover:bg-surface/40"
-                >
-                  <Td>
-                    <a
-                      href={`/markets/${p.slug}`}
-                      className="block max-w-[26rem] truncate text-[12px] text-foreground hover:text-accent hover:underline"
-                      title={p.title}
+        <>
+          <MobilePositionList
+            positions={shown}
+            listed={hasPage}
+            actions={actions}
+          />
+          <div className="hidden overflow-x-auto rounded-md border border-border bg-surface/20 sm:block">
+            <table className="w-full min-w-[1080px] border-separate border-spacing-0 text-sm">
+              <thead>
+                <tr>
+                  {(
+                    [
+                      ["market", "Market"],
+                      ["side", "Side"],
+                      ["shares", "Shares"],
+                      ["avgPrice", "Avg"],
+                      ["curPrice", "Current"],
+                      ["value", "Value"],
+                      ["pnl", "P&L"],
+                      ["endDate", "Closes"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <SortableTh
+                      key={key}
+                      sortKey={key}
+                      current={sortKey}
+                      dir={sortDir}
+                      onClick={setSort}
                     >
-                      {p.title}
-                    </a>
-                  </Td>
-                  <Td>
-                    <span
-                      className={cn(
-                        "rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ring-1",
-                        isYes
-                          ? "bg-emerald-500/15 text-emerald-200 ring-emerald-400/30"
-                          : "bg-rose-500/15 text-rose-200 ring-rose-400/30",
-                      )}
-                    >
-                      {p.outcome}
-                    </span>
-                    {p.redeemable ? (
-                      <span className="ml-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-amber-200 ring-1 ring-amber-400/30">
-                        redeem
-                      </span>
-                    ) : null}
-                  </Td>
-                  <Td>
-                    <span className="tabular text-foreground">
-                      {p.size.toFixed(2)}
-                    </span>
-                  </Td>
-                  <Td>
-                    <span className="tabular text-[12px] text-muted">
-                      {p.avgPrice > 0 ? `$${p.avgPrice.toFixed(3)}` : "—"}
-                    </span>
-                  </Td>
-                  <Td>
-                    <span className="tabular text-foreground">
-                      ${p.curPrice.toFixed(3)}
-                    </span>
-                  </Td>
-                  <Td>
-                    <span className="tabular text-foreground">
-                      {fmtUSD(p.currentValue)}
-                    </span>
-                  </Td>
-                  <Td>
-                    <div className="flex flex-col leading-tight">
-                      <span
-                        className={cn(
-                          "tabular text-[12px] font-medium",
-                          pnl.sign > 0
-                            ? "text-emerald-300"
-                            : pnl.sign < 0
-                              ? "text-rose-300"
-                              : "text-muted",
-                        )}
-                      >
-                        {pnl.sign > 0 ? "+" : ""}
-                        {pnl.text}
-                      </span>
-                      <span className="tabular text-[10px] text-muted-2">
-                        {fmtPct(p.percentPnl)}
-                      </span>
-                    </div>
-                  </Td>
-                  <Td>
-                    {(() => {
-                      const urgency = urgencyForEnd(p.endDate);
-                      const tone =
-                        urgency === "urgent"
-                          ? "text-rose-300"
-                          : urgency === "soon"
-                            ? "text-amber-300"
-                            : urgency === "ended"
-                              ? "text-muted-2"
-                              : "text-muted";
-                      return (
-                        <span
-                          className={cn("tabular text-[12px]", tone)}
-                          title={p.endDate ?? undefined}
-                        >
-                          {fmtDate(p.endDate)}
-                        </span>
-                      );
-                    })()}
-                  </Td>
-                  <Td>
-                    <div className="inline-flex items-center gap-1">
-                      {p.redeemable && canInAppRedeem ? (
-                        // Resolved market: no book to sell into — claim the
-                        // winnings gaslessly through the relayer instead.
-                        <button
-                          type="button"
-                          onClick={() => redeemPositions([p], p.asset)}
-                          disabled={redeeming.size > 0}
-                          title={`This market resolved — claim ~${fmtUSD(p.currentValue)}, gas free`}
-                          className="inline-flex items-center gap-1 rounded-md border border-emerald-400/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          {redeeming.has(p.asset) ? (
-                            <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
-                          ) : null}
-                          Redeem
-                        </button>
-                      ) : p.redeemable ? (
-                        // Relayer key doesn't cover this wallet — claim on
-                        // Polymarket (still one click, just not gasless here).
-                        <a
-                          href="https://polymarket.com/portfolio"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title="This market resolved — claim your winnings on Polymarket"
-                          className="inline-flex items-center gap-1 rounded-md border border-emerald-400/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200 hover:bg-emerald-500/20"
-                        >
-                          Redeem
-                          <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
-                        </a>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => closeOne(p)}
-                          disabled={
-                            closing.has(p.asset) ||
-                            closeAllMode === "running" ||
-                            session.status !== "ready"
-                          }
-                          title={`Market-sell all ${p.size.toFixed(2)} ${p.outcome} shares (~${fmtUSD(p.currentValue)})`}
-                          className="inline-flex items-center gap-1 rounded-md border border-rose-400/40 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200 hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          {closing.has(p.asset) ? (
-                            <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
-                          ) : (
-                            <XCircle className="h-2.5 w-2.5" aria-hidden="true" />
-                          )}
-                          Close
-                        </button>
-                      )}
-                      <a
-                        href={`https://polymarket.com/event/${p.slug}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-0.5 rounded text-[11px] text-muted hover:text-foreground"
-                        title="Open on Polymarket"
-                      >
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    </div>
-                  </Td>
+                      {label}
+                    </SortableTh>
+                  ))}
+                  <Th />
                 </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-      </>
+              </thead>
+              <tbody>
+                {shown.map((p) => (
+                  <PositionRow
+                    key={p.asset}
+                    position={p}
+                    listed={hasPage(p)}
+                    actions={actions}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
-      <p className="mt-3 text-[11px] text-muted-2">
-        Data via{" "}
-        <code className="font-mono">data-api.polymarket.com/positions</code>.
-        Mark value uses the live mid price; actual sell proceeds depend on the
-        order book.
-      </p>
+      <div className="mt-3 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
+        <p className="text-[11px] text-muted-2">
+          Positions and prices come from Polymarket. Selling can bring in less
+          than the value shown when few people are buying.
+        </p>
+        {doneToggle}
+      </div>
     </div>
   );
 }
 
-// Th, Td, SortableTh now live in components/ui/DataTable.tsx.
-// EmptyState and LoadingState in components/ui/.
+function sortPositions(
+  positions: Position[],
+  query: string,
+  key: SortKey,
+  direction: SortDir,
+): Position[] {
+  const q = query.trim().toLowerCase();
+  const dir = direction === "asc" ? 1 : -1;
+  const endOf = (p: Position) => (p.endDate ? Date.parse(p.endDate) : NaN);
+  return positions
+    .filter((p) => !q || p.title.toLowerCase().includes(q))
+    .sort((a, b) => {
+      switch (key) {
+        case "market":
+          return a.title.localeCompare(b.title) * dir;
+        case "side":
+          return a.outcome.localeCompare(b.outcome) * dir;
+        case "shares":
+          return (a.size - b.size) * dir;
+        case "avgPrice":
+          return (a.avgPrice - b.avgPrice) * dir;
+        case "curPrice":
+          return (a.curPrice - b.curPrice) * dir;
+        case "value":
+          return (a.currentValue - b.currentValue) * dir;
+        case "pnl":
+          return (a.cashPnl - b.cashPnl) * dir;
+        case "endDate": {
+          // Positions without an end date come last in both directions.
+          const [ea, eb] = [endOf(a), endOf(b)];
+          if (isNaN(ea) || isNaN(eb)) return Number(isNaN(ea)) - Number(isNaN(eb));
+          return (ea - eb) * dir;
+        }
+      }
+    });
+}
+
+function exportCsv(positions: Position[]) {
+  const headers = [
+    "market",
+    "outcome",
+    "shares",
+    "avg_price",
+    "current_price",
+    "current_value_usdc",
+    "cash_pnl_usdc",
+    "percent_pnl",
+    "redeemable",
+    "end_date",
+    "slug",
+    "asset",
+    "condition_id",
+  ];
+  const rows = positions.map((p) => [
+    p.title,
+    p.outcome,
+    p.size,
+    p.avgPrice,
+    p.curPrice,
+    p.currentValue,
+    p.cashPnl,
+    p.percentPnl,
+    p.redeemable,
+    p.endDate ?? "",
+    p.slug,
+    p.asset,
+    p.conditionId,
+  ]);
+  downloadCsv(csvFilename("positions"), toCsv(headers, rows));
+}
+
+function PositionRow({
+  position: p,
+  listed,
+  actions,
+}: {
+  position: Position;
+  listed: boolean;
+  actions: PositionActions;
+}) {
+  const pnl = fmtUSDSigned(p.cashPnl);
+  const { text: closes, urgency } = positionCloses(
+    p.redeemable ? null : p.endDate, // it has closed already
+  );
+  return (
+    <tr className="border-b border-border hover:bg-surface/40">
+      <Td>
+        <MarketLink
+          slug={p.slug}
+          title={p.title}
+          listed={listed}
+          className="block max-w-[26rem] truncate text-[12px] text-foreground"
+        />
+      </Td>
+      <Td>
+        <span
+          className={cn(
+            "rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ring-1",
+            p.outcomeIndex === 0
+              ? "bg-emerald-500/15 text-emerald-200 ring-emerald-400/30"
+              : "bg-rose-500/15 text-rose-200 ring-rose-400/30",
+          )}
+        >
+          {p.outcome}
+        </span>
+        {stageOf(p) === "won" ? (
+          <span className="ml-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-amber-200 ring-1 ring-amber-400/30">
+            settled
+          </span>
+        ) : null}
+      </Td>
+      <Td>
+        <span className="tabular text-foreground">{p.size.toFixed(2)}</span>
+      </Td>
+      <Td>
+        <span className="tabular text-[12px] text-muted">
+          {p.avgPrice > 0 ? `$${p.avgPrice.toFixed(3)}` : "—"}
+        </span>
+      </Td>
+      <Td>
+        <span className="tabular text-foreground">${p.curPrice.toFixed(3)}</span>
+      </Td>
+      <Td>
+        <span className="tabular text-foreground">
+          {fmtUSD(p.currentValue)}
+        </span>
+      </Td>
+      <Td>
+        <div className="flex flex-col leading-tight">
+          <span
+            className={cn(
+              "tabular text-[12px] font-medium",
+              pnl.sign > 0
+                ? "text-emerald-300"
+                : pnl.sign < 0
+                  ? "text-rose-300"
+                  : "text-muted",
+            )}
+          >
+            {pnl.sign > 0 ? "+" : ""}
+            {pnl.text}
+          </span>
+          <span className="tabular text-[10px] text-muted-2">
+            {fmtPctSigned(p.percentPnl)}
+          </span>
+        </div>
+      </Td>
+      <Td>
+        <span
+          className={cn(
+            "tabular text-[12px]",
+            urgency === "urgent"
+              ? "text-rose-300"
+              : urgency === "soon"
+                ? "text-amber-300"
+                : urgency === "ended"
+                  ? "text-muted-2"
+                  : "text-muted",
+          )}
+          title={p.endDate}
+        >
+          {closes}
+        </span>
+      </Td>
+      <Td>
+        <div className="inline-flex items-center gap-1.5">
+          <PositionButton position={p} actions={actions} />
+          <a
+            href={`https://polymarket.com/market/${p.slug}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-muted hover:text-foreground"
+            aria-label="Open on Polymarket"
+            title="Open on Polymarket"
+          >
+            <ExternalLink className="h-3 w-3" aria-hidden="true" />
+          </a>
+        </div>
+      </Td>
+    </tr>
+  );
+}
+
+/** Claims every settled position at once, or links to where that can be done. */
+function RedeemAll({
+  positions,
+  actions,
+}: {
+  positions: Position[];
+  actions: PositionActions;
+}) {
+  const style =
+    "inline-flex items-center gap-1.5 rounded-md border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 text-[12px] font-semibold text-emerald-200 hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40";
+  const { claim, claiming } = actions;
+  const here = positions.filter(canClaim);
+  if (claim && here.length > 0) {
+    return (
+      <button
+        type="button"
+        onClick={() => claim(here)}
+        disabled={claiming}
+        title={`Claim ${here.length} settled position${here.length === 1 ? "" : "s"}, without gas`}
+        className={style}
+      >
+        {claiming ? (
+          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+        ) : null}
+        Redeem {fmtUSD(claimableUsd(here))}
+      </button>
+    );
+  }
+  return (
+    <a
+      href="https://polymarket.com/portfolio"
+      target="_blank"
+      rel="noopener noreferrer"
+      title={`Claim ${positions.length} settled position${positions.length === 1 ? "" : "s"} on Polymarket`}
+      className={style}
+    >
+      Redeem {fmtUSD(claimableUsd(positions))} on Polymarket
+      <ExternalLink className="h-3 w-3" aria-hidden="true" />
+    </a>
+  );
+}
+
+/** Counts up by itself, so that only this label is redrawn every second. */
+function UpdatedAgo({ at }: { at: number | null }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  if (at == null) return null;
+  return (
+    <span
+      className="tabular text-[10px] text-muted-2"
+      title={new Date(at).toLocaleTimeString()}
+    >
+      Updated {fmtAgoWithSuffix(Math.max(0, now - at))}
+    </span>
+  );
+}
+
+function Dot() {
+  return (
+    <span className="text-border-strong" aria-hidden="true">
+      ·
+    </span>
+  );
+}
+
+function PlainButton({
+  onClick,
+  disabled,
+  children,
+}: {
+  onClick: () => void;
+  disabled?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className="inline-flex items-center gap-1 rounded-md border border-border-strong bg-surface px-2 py-1 text-[11px] font-medium text-muted hover:bg-surface-2 hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      {children}
+    </button>
+  );
+}
 
 function Stat({
   label,
   value,
-  hint,
   tone = "neutral",
 }: {
   label: string;
   value: string;
-  hint?: string;
   tone?: "neutral" | "emerald" | "rose";
 }) {
-  const colour =
-    tone === "emerald"
-      ? "text-emerald-300"
-      : tone === "rose"
-        ? "text-rose-300"
-        : "text-foreground";
   return (
     <div className="flex flex-col leading-tight">
       <span className="text-[10px] uppercase tracking-wider text-muted-2">
         {label}
       </span>
-      <span className={cn("tabular text-[13px] font-semibold", colour)}>
+      <span
+        className={cn(
+          "tabular text-[13px] font-semibold",
+          tone === "emerald"
+            ? "text-emerald-300"
+            : tone === "rose"
+              ? "text-rose-300"
+              : "text-foreground",
+        )}
+      >
         {value}
       </span>
-      {hint ? (
-        <span className="tabular text-[10px] text-muted-2">{hint}</span>
-      ) : null}
     </div>
   );
 }

@@ -17,6 +17,22 @@ type Entry = {
 
 const ENTRIES: Entry[] = [
   {
+    version: "v0.5",
+    date: "2026-12-25",
+    tag: "beta",
+    bullets: [
+      "Trading works on markets created since December 1, which use Polymarket's new contracts. The order form shows Polymarket's fee, checks the minimum size and says what is missing before you sign.",
+      "Market orders stop at a price limit, which the form shows before you sign. When Polymarket doesn't confirm an order, Auspex says so and asks you to check your portfolio before you try again. Close asks you first when buyers pay much less than the value shown.",
+      "Add funds shows deposit addresses for your Polymarket account on Base, Arbitrum, Optimism, Polygon, Ethereum, BNB Chain, Solana, Bitcoin and Tron. The money arrives as pUSD, which orders are paid with. This replaces the USDC bridge.",
+      "Linking finds every Polymarket account your wallet owns and picks the one with the most money.",
+      "Portfolio, activity, wallet pages, price charts and top holders load again. They now use the current version of Polymarket's data service.",
+      "Order books and odds follow the market live. Markets that have closed say so.",
+      "Distance is now the move the price still needs. Markets settled on one closing price are no longer called triggered before the end, and ranges use both of their limits.",
+      "The clarity score is now called flip score: how easily the outcome can still change.",
+      "Fixes for the desktop table's Yes and No buttons, the search box, links to Polymarket, and starred markets missing from the watchlists.",
+    ],
+  },
+  {
     version: "v0.4",
     date: "2026-05-16",
     tag: "beta",
@@ -64,7 +80,7 @@ const ENTRIES: Entry[] = [
       "Click-to-expand rows reveal the resolution rule, 30-day implied-probability sparkline, and 1h / 24h / 7d / 30d deltas.",
       "Search, ticker filter, ★ starred filter, ⚡ live-only filter — all bookmarkable via URL state.",
       "Per-market detail pages at /markets/[slug] with shareable Open Graph cards.",
-      "Trading ticket signs and posts orders through the underlying venue at 0% / 0% fees.",
+      "Trading ticket signs and posts orders through the underlying venue at 0% / 0% Auspex fees.",
       "Watchlists and open orders pages.",
       "Public read-only API at /api/markets.",
       "Snapshot auto-refresh every 60 s with bid/mid/ask quick-pick in the order ticket.",

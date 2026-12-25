@@ -6,7 +6,7 @@ import { LeaderboardView } from "@/components/LeaderboardView";
 export const metadata: Metadata = {
   title: "Leaderboard · Auspex",
   description:
-    "Top Polymarket traders by realized profit and notional volume. Live data from Polymarket's leaderboard API.",
+    "The Polymarket traders with the highest profits and the most money traded, live from Polymarket.",
 };
 
 export default function LeaderboardPage() {
@@ -22,10 +22,9 @@ export default function LeaderboardPage() {
             Leaderboard
           </h1>
           <p className="mt-2 max-w-2xl text-sm text-muted">
-            The top Polymarket traders by realized P&amp;L (all-time) and by
-            cumulative notional volume. Each entry links into the Wallets
-            tracker, where you can browse their open positions, recent fills,
-            and a FIFO-realized P&amp;L curve over time.
+            The Polymarket traders who made the most and who traded the most.
+            Open one to see their positions, recent trades and realized
+            profit.
           </p>
           <div className="mt-6">
             <LeaderboardView />

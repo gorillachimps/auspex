@@ -3,7 +3,7 @@
 import { useMemo } from "react";
 import { cn } from "@/lib/cn";
 import { useWhaleFeed, type TokenInfo, type WhaleTrade } from "@/lib/useLiveMarket";
-import type { TableRow } from "@/lib/types";
+import { outcomeName, type TableRow } from "@/lib/types";
 import { fmtAgoUnixMs, fmtUSDCompact } from "@/lib/format";
 
 const fmtCompactUSD = fmtUSDCompact;
@@ -38,6 +38,7 @@ export function WhaleFeedStream({ rows, topN = 50 }: Props) {
           marketTitle: r.question,
           marketSlug: r.slug,
           outcome: "yes",
+          outcomeName: outcomeName(r, "yes"),
         });
       }
       if (r.tokenNo) {
@@ -45,6 +46,7 @@ export function WhaleFeedStream({ rows, topN = 50 }: Props) {
           marketTitle: r.question,
           marketSlug: r.slug,
           outcome: "no",
+          outcomeName: outcomeName(r, "no"),
         });
       }
     }
@@ -66,8 +68,9 @@ export function WhaleFeedStream({ rows, topN = 50 }: Props) {
           🐋 Whale fills
         </span>
         {trades.length === 0 ? (
-          <span className="text-[12px] text-muted-2">
-            Watching for ${THRESHOLD_USD}+ fills across the top {topN} markets…
+          // One line, like the ticker, or the page moves up at the first fill.
+          <span className="truncate text-[12px] text-muted-2">
+            Waiting for a fill of ${THRESHOLD_USD} or more…
           </span>
         ) : (
           <div className="relative flex-1 overflow-hidden">
@@ -118,7 +121,7 @@ function WhaleRow({ trade }: { trade: WhaleTrade }) {
           ring,
         )}
       >
-        {trade.side} {trade.outcome.toUpperCase()}
+        {trade.side} {trade.outcomeName}
       </span>
       <span className={cn("tabular font-semibold", tone)}>
         {fmtCompactUSD(trade.notionalUsd)}

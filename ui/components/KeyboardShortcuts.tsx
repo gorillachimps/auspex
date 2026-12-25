@@ -30,9 +30,14 @@ type Props = {
 export function KeyboardShortcuts({ onClearFilters, hasFilters }: Props) {
   const [chord, setChord] = useState<string | null>(null);
 
+  // Give up on the chord when no second key follows.
   useEffect(() => {
-    let chordTimeout: ReturnType<typeof setTimeout> | null = null;
+    if (!chord) return;
+    const timer = setTimeout(() => setChord(null), 800);
+    return () => clearTimeout(timer);
+  }, [chord]);
 
+  useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       // Modifier-bearing presses are likely browser shortcuts; let them through.
       if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
@@ -70,8 +75,6 @@ export function KeyboardShortcuts({ onClearFilters, hasFilters }: Props) {
 
       if (key === "g") {
         setChord("g");
-        if (chordTimeout) clearTimeout(chordTimeout);
-        chordTimeout = setTimeout(() => setChord(null), 800);
         ev.preventDefault();
         return;
       }
@@ -85,16 +88,12 @@ export function KeyboardShortcuts({ onClearFilters, hasFilters }: Props) {
           ev.preventDefault();
         }
         setChord(null);
-        if (chordTimeout) clearTimeout(chordTimeout);
         return;
       }
     };
 
     window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      if (chordTimeout) clearTimeout(chordTimeout);
-    };
+    return () => window.removeEventListener("keydown", onKey);
   }, [chord, hasFilters, onClearFilters]);
 
   if (!chord) return null;

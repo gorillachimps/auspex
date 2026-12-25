@@ -1,5 +1,5 @@
-// FIFO realized P&L computation from Polymarket data-api `/trades` output,
-// plus mark-to-market unrealized from `/positions`. Used by the Wallets
+// FIFO realized P&L from an account's trades, plus mark-to-market unrealized
+// from its positions (both read through lib/dataApi.ts). Used by the Wallets
 // tracker. Pure functions, no React, no fetching — testable in isolation.
 //
 // FIFO is the convention Polymarket itself uses for cost basis. The math:
@@ -19,6 +19,8 @@ export type Trade = {
   timestamp: number; // unix seconds
   title?: string;
   slug?: string;
+  eventSlug?: string;
+  icon?: string;
   outcome?: string;
   outcomeIndex?: number;
   transactionHash?: string;
@@ -198,10 +200,17 @@ export type TraderTag = {
  * Heuristic "smart money" tags from the wallet's recent trade history (capped
  * at the ~2500 trades useWalletTrades pulls) + computed P&L. These are coarse
  * signals to help triage "is this worth copying", NOT guarantees — sample
- * sizes are bounded and the windows are recent-only. Caution tags (New wallet,
- * Underwater) are surfaced deliberately so the read isn't one-sided.
+ * sizes are bounded and the windows are recent-only. Caution tags (Short
+ * history, Underwater) are surfaced deliberately so the read isn't one-sided.
+ *
+ * `complete` says whether these are all the trades the wallet ever made. A busy
+ * wallet's latest 2,500 can span two days, which says nothing about its age.
  */
-export function deriveTraderTags(pnl: WalletPnl, trades: Trade[]): TraderTag[] {
+export function deriveTraderTags(
+  pnl: WalletPnl,
+  trades: Trade[],
+  complete: boolean,
+): TraderTag[] {
   const tags: TraderTag[] = [];
   const n = trades.length;
   let notional = 0;
@@ -238,11 +247,11 @@ export function deriveTraderTags(pnl: WalletPnl, trades: Trade[]): TraderTag[] {
   if (n >= 500) {
     tags.push({ label: "High activity", tone: "active", hint: `${n}+ recent trades` });
   }
-  if (n > 0 && (n < 10 || (spanDays > 0 && spanDays < 14))) {
+  if (complete && n > 0 && (n < 10 || spanDays < 14)) {
     tags.push({
-      label: "New wallet",
+      label: "Short history",
       tone: "caution",
-      hint: "short history / few trades — small sample, treat with caution",
+      hint: "few trades, or all of them within two weeks",
     });
   }
   if (pnl.closedCount >= 20 && pnl.realizedTotal < 0) {

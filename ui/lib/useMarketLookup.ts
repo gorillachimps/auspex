@@ -19,6 +19,9 @@ export type MarketLookupEntry = {
   negRisk: boolean;
 };
 
+/** Token IDs are up to 78 digits long, and servers refuse very long addresses. */
+const TOKENS_PER_REQUEST = 100;
+
 const cache = new Map<string, MarketLookupEntry>();
 const inFlight = new Map<string, Promise<MarketLookupEntry | undefined>>();
 
@@ -31,7 +34,7 @@ export function useMarketLookup(tokenIds: string[]): Record<string, MarketLookup
     const seed: Record<string, MarketLookupEntry> = {};
     for (const id of tokenIds) {
       const hit = cache.get(id);
-      if (hit) seed[id] = hit;
+      if (hit && hit !== MISS_SENTINEL) seed[id] = hit;
     }
     return seed;
   });
@@ -48,7 +51,7 @@ export function useMarketLookup(tokenIds: string[]): Record<string, MarketLookup
       const next: Record<string, MarketLookupEntry> = {};
       for (const id of tokenIds) {
         const hit = cache.get(id);
-        if (hit) next[id] = hit;
+        if (hit && hit !== MISS_SENTINEL) next[id] = hit;
       }
       setResult(next);
       return;
@@ -91,7 +94,9 @@ export function useMarketLookup(tokenIds: string[]): Record<string, MarketLookup
       setResult(next);
     }
 
-    loadBatch(missing);
+    for (let i = 0; i < missing.length; i += TOKENS_PER_REQUEST) {
+      loadBatch(missing.slice(i, i + TOKENS_PER_REQUEST));
+    }
     return () => {
       cancelled = true;
     };

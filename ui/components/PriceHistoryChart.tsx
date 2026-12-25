@@ -12,59 +12,28 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import { Loader2 } from "lucide-react";
-import { CLOB_HOST } from "@/lib/polymarket";
+import {
+  fetchPriceHistory,
+  type HistoryInterval,
+  type PricePoint,
+} from "@/lib/dataApi";
 import { cn } from "@/lib/cn";
 
 type Range = "1d" | "7d" | "30d" | "all";
 
-type Point = { t: number; p: number };
-
 type RangeSpec = {
   label: string;
-  /** CLOB `interval` value. The old `startTs`/`endTs` time-window form is
-   *  still accepted but the server now rejects windows beyond ~14 days as
-   *  "interval too long", so we switched to the named-interval form which
-   *  has no such cap. */
-  interval: "1d" | "1w" | "1m" | "max";
-  /** Minutes between samples. */
-  fidelity: number;
+  interval: HistoryInterval;
+  /** Seconds between samples. */
+  bucket: number;
 };
 
 const RANGES: Record<Range, RangeSpec> = {
-  "1d": { label: "1D", interval: "1d", fidelity: 5 },
-  "7d": { label: "7D", interval: "1w", fidelity: 60 },
-  "30d": { label: "30D", interval: "1m", fidelity: 240 },
-  all: { label: "All", interval: "max", fidelity: 1440 },
+  "1d": { label: "1D", interval: "1d", bucket: 300 },
+  "7d": { label: "7D", interval: "1w", bucket: 3_600 },
+  "30d": { label: "30D", interval: "1m", bucket: 14_400 },
+  all: { label: "All", interval: "max", bucket: 86_400 },
 };
-
-async function fetchHistory(
-  tokenId: string,
-  interval: RangeSpec["interval"],
-  fidelity: number,
-): Promise<Point[]> {
-  const params = new URLSearchParams({
-    market: tokenId,
-    interval,
-    fidelity: String(fidelity),
-  });
-  const r = await fetch(`${CLOB_HOST}/prices-history?${params}`, {
-    cache: "no-store",
-  });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  const data = (await r.json()) as { history?: Point[] } | Point[];
-  const raw = Array.isArray(data)
-    ? data
-    : Array.isArray(data?.history)
-      ? (data.history as Point[])
-      : [];
-  // Normalise: server times are seconds in this endpoint. Convert to ms.
-  return raw
-    .filter((d) => d && isFinite(d.t) && isFinite(d.p))
-    .map((d) => ({
-      t: d.t > 1e12 ? d.t : d.t * 1000,
-      p: Math.max(0, Math.min(1, d.p)),
-    }));
-}
 
 type Props = {
   tokenId: string | null;
@@ -81,12 +50,11 @@ type Props = {
  *   - The "this looks like a real product" perception bump
  *
  * We replaced a Recharts AreaChart that did roughly the same thing but
- * looked indie. The data-fetch (CLOB /prices-history) and range selector
- * are unchanged.
+ * looked indie.
  */
 export function PriceHistoryChart({ tokenId }: Props) {
   const [range, setRange] = useState<Range>("30d");
-  const [data, setData] = useState<Point[] | null>(null);
+  const [data, setData] = useState<PricePoint[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -105,7 +73,7 @@ export function PriceHistoryChart({ tokenId }: Props) {
     setData(null);
     setErr(null);
     const spec = RANGES[range];
-    fetchHistory(tokenId, spec.interval, spec.fidelity)
+    fetchPriceHistory(tokenId, spec.interval, spec.bucket)
       .then((points) => {
         if (!cancelled) setData(points);
       })

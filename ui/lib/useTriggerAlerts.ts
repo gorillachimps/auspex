@@ -5,15 +5,14 @@ import { useCallback, useEffect, useState } from "react";
 const STORAGE_KEY = "auspex.trigger-alerts.v1";
 const CHANGE_EVENT = "auspex:trigger-alerts-changed";
 
-/** Default "near trigger" band: alert when a market gets within 5 percentage
- *  points of the threshold that resolves it YES. */
+/** Alert when the live price is within 5% of the market's line. */
 export const DEFAULT_ALERT_PCT = 5;
 
 export type TriggerAlert = {
   marketId: string;
   slug: string;
   question: string;
-  /** Notify when |distance-to-trigger| (in %) drops to ≤ this, or on trigger. */
+  /** Notify when the price is this close to the line, in %, or reaches it. */
   thresholdPct: number;
   createdAt: number;
 };

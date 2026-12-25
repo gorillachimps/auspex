@@ -12,11 +12,13 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { usePrivy, useWallets } from "@privy-io/react-auth";
 import { isPrivyConfigured } from "@/lib/env-client";
-import { readFunderAddress } from "@/lib/polymarket";
 import { useClobSession } from "@/lib/useClobSession";
+import { AddFundsDialog } from "./AddFundsDialog";
 import { DepositWalletDialog } from "./DepositWalletDialog";
-import { BridgeDialog } from "./BridgeDialog";
-import { OPEN_DEPOSIT_DIALOG_EVENT } from "@/lib/depositDialog";
+import {
+  OPEN_DEPOSIT_DIALOG_EVENT,
+  OPEN_FUNDS_DIALOG_EVENT,
+} from "@/lib/depositDialog";
 import { cn } from "@/lib/cn";
 
 function shortAddress(a?: string) {
@@ -46,20 +48,11 @@ function ConnectButtonInner() {
   const session = useClobSession();
   const eoa = wallets[0]?.address as `0x${string}` | undefined;
 
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [funder, setFunder] = useState<`0x${string}` | null>(null);
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [bridgeDialogOpen, setBridgeDialogOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement>(null);
+  const funder = session.funderAddress;
 
-  // Reload funder when wallet changes
-  useEffect(() => {
-    if (!eoa) {
-      setFunder(null);
-      return;
-    }
-    setFunder(readFunderAddress(eoa));
-  }, [eoa]);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [dialog, setDialog] = useState<"account" | "funds" | null>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -78,22 +71,27 @@ function ConnectButtonInner() {
     };
   }, [menuOpen]);
 
-  // Any no-funder surface across the app (portfolio empty state, order-ticket
-  // blocker, screener nudge) can dispatch OPEN_DEPOSIT_DIALOG_EVENT to pop the
-  // "Connect your trading account" dialog inline — no hunting for this menu.
-  // If the wallet isn't connected yet, kick off login first.
+  // The rest of the app opens these dialogs through lib/depositDialog. Without a
+  // wallet, connecting one comes first; without a Polymarket account, linking
+  // one comes before adding funds.
   useEffect(() => {
-    function onOpen() {
-      if (authenticated) {
-        setMenuOpen(false);
-        setDialogOpen(true);
-      } else {
+    function open(which: "account" | "funds") {
+      if (!authenticated) {
         login();
+        return;
       }
+      setMenuOpen(false);
+      setDialog(which === "funds" && !funder ? "account" : which);
     }
-    window.addEventListener(OPEN_DEPOSIT_DIALOG_EVENT, onOpen);
-    return () => window.removeEventListener(OPEN_DEPOSIT_DIALOG_EVENT, onOpen);
-  }, [authenticated, login]);
+    const onAccount = () => open("account");
+    const onFunds = () => open("funds");
+    window.addEventListener(OPEN_DEPOSIT_DIALOG_EVENT, onAccount);
+    window.addEventListener(OPEN_FUNDS_DIALOG_EVENT, onFunds);
+    return () => {
+      window.removeEventListener(OPEN_DEPOSIT_DIALOG_EVENT, onAccount);
+      window.removeEventListener(OPEN_FUNDS_DIALOG_EVENT, onFunds);
+    };
+  }, [authenticated, login, funder]);
 
   if (!ready) {
     return (
@@ -236,35 +234,27 @@ function ConnectButtonInner() {
               role="menuitem"
               onClick={() => {
                 setMenuOpen(false);
-                setDialogOpen(true);
+                setDialog("account");
               }}
               className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-surface-2"
             >
               <Settings className="h-3.5 w-3.5 text-muted-2" />
               {funder ? "Change Polymarket account" : "Connect Polymarket account"}
             </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setMenuOpen(false);
-                setBridgeDialogOpen(true);
-              }}
-              className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-surface-2"
-              title={
-                funder
-                  ? "Bridge USDC from Base / Arbitrum / Optimism / Ethereum directly into your Polymarket account via Across"
-                  : "Connect your Polymarket account first to bridge directly into it"
-              }
-            >
-              <ArrowDownToLine className="h-3.5 w-3.5 text-muted-2" />
-              <span className="flex-1">Bridge USDC</span>
-              {!funder ? (
-                <span className="rounded-full bg-amber-500/15 px-1.5 py-0 text-[9px] font-semibold uppercase tracking-wider text-amber-200 ring-1 ring-amber-400/40">
-                  no account
-                </span>
-              ) : null}
-            </button>
+            {funder ? (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setDialog("funds");
+                }}
+                className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-surface-2"
+              >
+                <ArrowDownToLine className="h-3.5 w-3.5 text-muted-2" />
+                Add funds
+              </button>
+            ) : null}
             <button
               type="button"
               role="menuitem"
@@ -286,23 +276,17 @@ function ConnectButtonInner() {
         ) : null}
       </div>
 
-      <DepositWalletDialog
-        open={dialogOpen}
-        eoa={eoa}
-        currentFunder={funder}
-        onClose={() => setDialogOpen(false)}
-        onSaved={(addr) => {
-          setFunder(addr);
-          setDialogOpen(false);
-        }}
-      />
-
-      <BridgeDialog
-        open={bridgeDialogOpen}
-        eoa={eoa}
-        toAddress={funder}
-        onClose={() => setBridgeDialogOpen(false)}
-      />
+      {dialog === "account" && eoa ? (
+        <DepositWalletDialog
+          eoa={eoa}
+          current={funder}
+          onClose={() => setDialog(null)}
+          onAddFunds={() => setDialog("funds")}
+        />
+      ) : null}
+      {dialog === "funds" ? (
+        <AddFundsDialog onClose={() => setDialog(null)} />
+      ) : null}
     </>
   );
 }

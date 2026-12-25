@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { fetchTradesPage } from "./dataApi";
 import type { Trade } from "./walletPnl";
 
-const HOST = "https://data-api.polymarket.com";
 const PER_WALLET_LIMIT = 20;
 const REFRESH_MS = 60_000;
 
@@ -20,10 +20,9 @@ type State = {
 };
 
 /**
- * Combined trade feed across the user's followed wallets. Polls
- * data-api `/trades?user=<addr>&limit=20` in parallel for each followed
- * wallet, merges the results, sorts newest-first, and caps at 50 rows
- * for render. Refreshes every 60 s.
+ * Combined trade feed across the user's followed wallets. Reads each wallet's
+ * 20 latest trades in parallel, merges them newest-first and caps the result at
+ * 50 rows for render. Refreshes every 60 s.
  *
  * Cost scales with the number of followed wallets — N concurrent fetches
  * per cycle. Acceptable up to ~20 followed wallets; beyond that we'd
@@ -59,17 +58,11 @@ export function useFollowedActivityFeed(
       try {
         const results = await Promise.allSettled(
           list.map(async (addr) => {
-            const r = await fetch(
-              // takerOnly defaults to true upstream — false to include maker fills.
-              `${HOST}/trades?user=${addr}&limit=${PER_WALLET_LIMIT}&takerOnly=false`,
-              { cache: "no-store" },
-            );
-            if (!r.ok) throw new Error(`HTTP ${r.status} for ${addr}`);
-            const data: unknown = await r.json();
-            if (!Array.isArray(data)) {
-              throw new Error(`unexpected /trades response shape for ${addr}`);
-            }
-            return { addr, trades: data as Trade[] };
+            const { trades } = await fetchTradesPage({
+              user: addr,
+              limit: PER_WALLET_LIMIT,
+            });
+            return { addr, trades };
           }),
         );
         if (cancelled) return;

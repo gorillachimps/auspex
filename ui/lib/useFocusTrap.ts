@@ -35,6 +35,9 @@ export function useFocusTrap(
 
     function onKey(ev: KeyboardEvent) {
       if (ev.key !== "Tab") return;
+      // Another dialog is open on top of this one and has the keyboard.
+      const modal = document.activeElement?.closest('[aria-modal="true"]');
+      if (modal && modal !== node && !node!.contains(modal)) return;
       const focusables = Array.from(
         node!.querySelectorAll<HTMLElement>(FOCUSABLE),
       ).filter((el) => el.offsetParent !== null);

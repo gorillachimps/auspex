@@ -8,6 +8,7 @@ import {
   useWsStatus,
 } from "@/lib/useLiveMarket";
 import { fmtShares } from "@/lib/format";
+import { outcomeName, type TableRow } from "@/lib/types";
 
 const fmtSize = fmtShares;
 
@@ -20,9 +21,11 @@ type Props = {
   tokenYes: string | null;
   /** Conditional-token id for the NO outcome. */
   tokenNo: string | null;
+  /** Names of the outcomes when they aren't Yes and No. */
+  outcomes: TableRow["outcomes"];
 };
 
-export function OrderBookView({ tokenYes, tokenNo }: Props) {
+export function OrderBookView({ tokenYes, tokenNo, outcomes }: Props) {
   const [outcome, setOutcome] = useState<Outcome>("yes");
   const tokenId = outcome === "yes" ? tokenYes : tokenNo;
   const book = useLiveBook(tokenId);
@@ -100,13 +103,13 @@ export function OrderBookView({ tokenYes, tokenNo }: Props) {
             active={outcome === "yes"}
             tone="emerald"
             onClick={() => setOutcome("yes")}
-            label="YES"
+            label={outcomeName({ outcomes }, "yes")}
           />
           <SideToggle
             active={outcome === "no"}
             tone="rose"
             onClick={() => setOutcome("no")}
-            label="NO"
+            label={outcomeName({ outcomes }, "no")}
           />
         </div>
       </div>

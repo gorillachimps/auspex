@@ -118,9 +118,21 @@ describe("computeWalletPnl — FIFO realized P&L", () => {
 });
 
 describe("deriveTraderTags", () => {
-  it("flags a thin history as a New wallet (caution)", () => {
-    const t = [trade({ side: "BUY", asset: "A", size: 1, price: 0.5, timestamp: 1 })];
-    const tags = deriveTraderTags(computeWalletPnl(t, []), t);
-    expect(tags.some((x) => x.label === "New wallet")).toBe(true);
+  const labels = (trades: Trade[], complete: boolean) =>
+    deriveTraderTags(computeWalletPnl(trades, []), trades, complete).map(
+      (t) => t.label,
+    );
+  const buy = (timestamp: number) =>
+    trade({ side: "BUY", asset: "A", size: 1, price: 0.5, timestamp });
+
+  it("points out a short history", () => {
+    expect(labels([buy(1)], true)).toContain("Short history");
+    const dayApart = Array.from({ length: 12 }, (_, i) => buy(i * 86_400));
+    expect(labels(dayApart, true)).toContain("Short history");
+  });
+
+  it("doesn't judge a wallet's age by its latest trades alone", () => {
+    const twoHours = Array.from({ length: 2500 }, (_, i) => buy(i * 3));
+    expect(labels(twoHours, false)).not.toContain("Short history");
   });
 });

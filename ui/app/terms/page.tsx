@@ -9,7 +9,7 @@ export const metadata: Metadata = {
 
 export default function TermsPage() {
   return (
-    <LegalPage title="Terms of use" updated="May 2026">
+    <LegalPage title="Terms of use" updated="December 2026">
       <p>
         Using Auspex means you agree to these terms. They&apos;re
         deliberately short — most of the surface area lives at Polymarket,
@@ -38,9 +38,9 @@ export default function TermsPage() {
       <p>
         Nothing on Auspex is investment advice, financial advice, legal
         advice, or a recommendation to buy or sell any market. The
-        &quot;clarity score,&quot; &quot;distance to YES,&quot; sigils,
-        and other indicators are heuristics we built to help you read the
-        data faster — they are not predictions, and they can be wrong.
+        &quot;flip score,&quot; &quot;distance&quot; and other indicators are
+        heuristics we built to help you read the data faster. They are not
+        predictions, and they can be wrong.
       </p>
 
       <h2>You are responsible for your trades</h2>
@@ -62,9 +62,9 @@ export default function TermsPage() {
 
       <h2>Service availability</h2>
       <p>
-        We aim for high uptime but make no SLA. Vercel, Polymarket, Across,
-        Privy, Polygon — any of them can go down, and when they do,
-        Auspex degrades or stops working. We&apos;ll restore service as
+        We aim for high uptime but make no SLA. Vercel, Polymarket, Privy and
+        Polygon can each go down, and when they do, Auspex degrades or stops
+        working. We&apos;ll restore service as
         fast as we can.
       </p>
 

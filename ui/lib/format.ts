@@ -55,6 +55,23 @@ export function fmtUSD(n: number | null | undefined): string {
 }
 
 /**
+ * Price of a coin. Like fmtUSD, but keeps the digits that matter for coins
+ * worth less than a dollar: "$0.0021" where fmtUSD would print "$0.00".
+ */
+export function fmtCoinPrice(n: number | null | undefined): string {
+  if (n == null || !isFinite(n)) return "—";
+  if (n === 0 || Math.abs(n) >= 1) return fmtUSD(n);
+  // Four significant digits: 0.0021 has its first one in the third decimal.
+  const decimals = 3 - Math.floor(Math.log10(Math.abs(n)));
+  return n.toLocaleString("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: Math.min(decimals, 20),
+  });
+}
+
+/**
  * Compact USD for tight headers. "$1.2k", "$1.2M", "$123", "$1.23".
  * Negative values get a leading minus sign.
  */
@@ -62,6 +79,7 @@ export function fmtUSDCompact(n: number | null | undefined): string {
   if (n == null || !isFinite(n)) return "—";
   const abs = Math.abs(n);
   const sign = n < 0 ? "-" : "";
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(1)}B`;
   if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(1)}M`;
   if (abs >= 1000) return `${sign}$${(abs / 1000).toFixed(1)}k`;
   if (abs >= 100) return `${sign}$${abs.toFixed(0)}`;
@@ -189,7 +207,8 @@ export function fmtSignedPP(
   const pp = p * 100;
   if (Math.abs(pp) < 0.05) return { text: "0%", sign: 0 };
   const sign = pp > 0 ? 1 : -1;
-  return { text: `${Math.abs(pp).toFixed(pp >= 1 ? 0 : 1)}%`, sign };
+  const abs = Math.abs(pp);
+  return { text: `${abs.toFixed(abs >= 1 ? 0 : 1)}%`, sign };
 }
 
 // ----------------------------------------------------------------------
@@ -283,25 +302,33 @@ export function fmtAgoISO(iso: string | null | undefined): string {
   return `${ageShort(ms)} ago`;
 }
 
+const etIsoDayIntl = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/New_York",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
 /**
- * Days-left until a market closes. Used on column "Closes" / "Closes in"
- * cells on /portfolio and the screener. "5d" / "<1d" / "ended" / "—".
+ * When a position's market closes. Polymarket gives positions a day without a
+ * time, so this counts days in New York: "today", "5d", and "ended" from the
+ * day after.
  */
-export function fmtCloseIn(end: string | null | undefined): string {
-  if (!end) return "—";
-  const t = Date.parse(end);
-  if (!isFinite(t)) return "—";
-  const ms = t - Date.now();
-  if (ms <= 0) return "ended";
-  const d = Math.floor(ms / 86_400_000);
-  if (d < 1) return "<1d";
-  return `${d}d`;
+export function positionCloses(
+  day: string | null | undefined,
+  now: Date = new Date(),
+): { text: string; urgency: ReturnType<typeof urgencyForEnd> } {
+  const end = Date.parse((day ?? "").slice(0, 10));
+  if (!isFinite(end)) return { text: "—", urgency: "unknown" };
+  const days = (end - Date.parse(etIsoDayIntl.format(now))) / 86_400_000;
+  if (days < 0) return { text: "ended", urgency: "ended" };
+  if (days === 0) return { text: "today", urgency: "urgent" };
+  return { text: `${days}d`, urgency: days < 7 ? "soon" : "later" };
 }
 
 /**
  * Time-left in mixed granularity for the screener's "Closes in" cell.
- * "5d" / "23h" / "45m" / "ended" / "—". Different from `fmtCloseIn`
- * because this one drops below a day to hours/minutes.
+ * "5d" / "23h" / "ended" / "—".
  */
 export function fmtDaysLeft(end: string | null): string {
   if (!end) return "—";
@@ -342,14 +369,55 @@ export function urgencyForEnd(
 }
 
 // ----------------------------------------------------------------------
+// Deadlines, in New York time like Polymarket's rules
+// ----------------------------------------------------------------------
+
+const etDateIntl = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+});
+
+const etTimeIntl = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+/**
+ * Last day of a market: "Dec 31, 2026". A deadline of midnight is the end of
+ * the day before, so the date is read one minute earlier.
+ */
+export function fmtDeadlineDate(iso: string | null | undefined): string | null {
+  const t = Date.parse(iso ?? "");
+  return isFinite(t) ? etDateIntl.format(new Date(t - 60_000)) : null;
+}
+
+/** Moment at which one price decides a market: "12:00 PM ET on Dec 26, 2026". */
+export function fmtEtMoment(iso: string | null | undefined): string | null {
+  const t = Date.parse(iso ?? "");
+  if (!isFinite(t)) return null;
+  const at = new Date(t);
+  return `${etTimeIntl.format(at)} ET on ${etDateIntl.format(at)}`;
+}
+
+/** A calendar day without a time: "2027-12-31" → "Dec 31, 2027". */
+export function fmtDay(day: string): string {
+  return etDateIntl.format(new Date(`${day}T12:00:00-05:00`));
+}
+
+// ----------------------------------------------------------------------
 // Source labels (snake_case → Title Case with acronym preservation)
 // ----------------------------------------------------------------------
 
 // Hand-tuned labels for sources where snake_case → Title Case isn't enough
-// (FDV is an acronym, "t plus 24h" reads cleaner as "@ T+24h", etc.).
+// or enough space in the table.
 const SOURCE_LABELS: Record<string, string> = {
-  polymarket_team_judgment: "PM team",
-  fdv_t_plus_24h: "FDV @ T+24h",
+  polymarket_team_judgment: "News reports",
+  fdv_t_plus_24h: "FDV after launch",
+  project_announcement: "Token launch",
+  chainlink_twap: "Chainlink",
   arkham_intel_explorer: "Arkham Intel",
 };
 
@@ -381,6 +449,9 @@ function titleCaseSnake(s: string): string {
 export function fmtSourceLabel(source: string | null, pair: string | null) {
   if (!source) return "—";
   if (source === "binance" && pair) return `Binance ${pair}`;
+  if (source === "binance_futures" && pair) {
+    return `Binance futures ${pair.replace("/", "")}`;
+  }
   if (SOURCE_LABELS[source]) return SOURCE_LABELS[source];
   return titleCaseSnake(source);
 }

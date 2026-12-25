@@ -8,14 +8,15 @@ For every crypto market, Auspex checks the live state of the market's *own
 resolution source* — e.g. Binance BTC/USDT spot vs. the market's threshold —
 and surfaces:
 
-- **Distance to trigger** — how far the live value is from flipping the market
-- **Resolution Confidence** — a 0–100 composite of distance, time pressure, and volume
+- **Distance** — how far the price still has to move for YES
+- **Flip score** — 0–100, how easily the outcome can still change (distance, time
+  left, volume)
 - **Trigger Radar** — browser alerts when a market you armed nears its trigger
 - **Live microstructure** — order book, depth, whale fills, trade pressure
 - **Trading built in** — limit + market orders via Polymarket's CLOB
   (builder-code attributed), portfolio, open orders, wallet P&L tracking
 
-Zero added fees. Non-custodial — you trade through your own Polymarket
+Auspex charges no fee. Non-custodial — you trade through your own Polymarket
 account; Auspex never holds funds.
 
 ## How it works
@@ -25,14 +26,14 @@ dump_crypto_events.py   gamma-api event dump (date-sharded pagination)
         │
 parse_rules.py          rules text → structured families (price / FDV / …)
         │
-enrich_state.py         live resolution-source state + distance + RC score
+enrich_state.py         live resolution-source state + distance + flip score
         │
 data/enriched-markets.json  ──►  ui/  (Next.js 16 app — screener, market
                                   pages, order ticket, portfolio)
 ```
 
-The pipeline runs on GitHub Actions (refresh every 15 min, full rebuild every
-6 h) and commits snapshots; Vercel redeploys on push. See
+The pipeline runs on GitHub Actions every four hours and commits snapshots, which
+the site reads from GitHub. Vercel deploys only when code changes. See
 [`ui/README.md`](ui/README.md) for app setup.
 
 ## Tools

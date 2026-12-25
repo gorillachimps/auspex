@@ -2,7 +2,7 @@
 
 **Live:** https://auspex.to
 **Repo:** https://github.com/gorillachimps/auspex (public)
-**Last updated:** 2026-05-16 (architecture-review session)
+**Last updated:** 2026-12-25 (review fixes)
 
 Single source of truth between sessions. Read top to bottom on start; update
 on end. For the full architecture audit see **REVIEW.md**.
@@ -21,30 +21,74 @@ The product is well past MVP: screener with live prices, market detail with a
 live order book / recent trades / depth chart / order-flow bar / interactive
 price history, full trading (limit + market + sell + one-click close),
 portfolio + activity + open orders, wallet tracker + leaderboard + social
-follows, embeds, an **embedded Across bridge**, on-chain account auto-detect,
-in-app allowance approval, a notifications inbox (fills + settlement +
+follows, embeds, deposit addresses from Polymarket's own deposit service,
+on-chain account auto-detect, a notifications inbox (fills + settlement +
 **Trigger Radar** alerts), and legal pages.
 
-Most recent work: a 5-agent architecture review (REVIEW.md) → shipped fixes +
-follow-ups (see "2026-05-16 review" below).
+Most recent work: the fixes from the 2026-12-25 review (next section).
+
+---
+
+## 2026-12-25 review fixes
+
+- **New markets (V2).** Crypto markets created since 2026-12-01 trade on
+  Polymarket's ExchangeV3 and hold their shares in new contracts. `/book` marks
+  them with `"version": "v2"`. Orders for them are signed with `positionID`, and
+  balances are read with asset type `CONDITIONAL-V2`. All addresses are in
+  `lib/contracts.ts`, the version lookup is in `lib/marketInfo.ts`. When the
+  version can't be read, nothing is signed.
+- **Order safety** (`lib/polymarket.ts`, `lib/orderBook.ts`). A market order is
+  signed with a price limit, at most 5% beyond the last price in the estimate.
+  From $100 on the form asks for a second click, and the limit shown there stays
+  until the order is signed. Once the book has passed that limit, the form asks
+  for a new review, even if the price comes back. The Limit tab starts with the
+  live price and keeps it until the user changes it.
+  Price step and version come from the book the user saw, or from a fresh
+  `/book`. An order that Polymarket doesn't answer clearly (no connection, 5xx,
+  30 seconds without a reply) throws `OrderUnconfirmed`: it may have gone
+  through, so the site never calls it failed and never sends it again.
+- **Sign-in** (`lib/useAutoSignIn.ts`). The order form, /portfolio and /orders ask
+  the wallet to sign in to Polymarket, once for each account. After that the page
+  shows a button (`lib/sessionStep.ts`, `StepNotice`, `SessionNotice`).
+- **Close** reads the book first and asks before it sells for much less than the
+  value shown (`lib/usePositionActions.ts`, `LowOfferDialog`). Close all skips
+  those positions and stops when a signature is declined.
+- **Money is pUSD** and arrives through Polymarket's deposit service
+  (`lib/deposit.ts`, `AddFundsDialog`). The Across bridge is gone.
+- **Data API v2** (`lib/dataApi.ts`). The v1 routes were switched off, which had
+  emptied the portfolio, activity, wallet, price chart and top holder panels.
+- **Redeeming** goes through the router for V2 and the matching adapter for older
+  markets (`lib/redeem.ts`). The gasless relayer accepts only the wallet its key
+  belongs to (`lib/useCanRelay.ts`); everyone else is sent to Polymarket.
+- **Rules.** Price markets are marked `touch` or `close` (`observation`). Only
+  touch markets can trigger before the end. Distance is a share of the current
+  price, and "between" markets use both limits.
+- **Flip score** is the new name of the clarity score / Resolution Confidence.
+- **Snapshot.** Both data jobs now rebuild the market list, so settled markets
+  drop out at the next run. GitHub starts the jobs later than scheduled: over
+  the last 100 runs the snapshot was renewed every 5 hours (median), at worst
+  after 21.
+- **Links.** `components/MarketLink.tsx` sends titles of markets Auspex doesn't
+  list (closed ones, other subjects) to Polymarket.
+- **Search and number filters** keep their text in `lib/useTypedQuery.ts` and
+  write it to the address. Reading it back from there, as nuqs does, lost letters
+  while the browser was busy.
 
 ---
 
 ## State of production — working flows
 
-- **Wallet connect** via Privy (Polygon default; Across needs the other EVM
-  source chains in `supportedChains`).
-- **Onboarding**: auto-detects the user's Polymarket proxy from their EOA via
-  `/api/find-proxy` (Etherscan V2 `OwnershipTransferred` log query, server-side
-  key, now cached + rate-limited). Manual paste fallback. No-funder surfaces
-  now have an inline "Link account" CTA (no dead-end).
-- **Funding**: embedded **Across bridge** (`BridgeDialog` + `lib/acrossBridge`)
-  — USDC from Base/Arbitrum/Optimism/Ethereum → Polygon USDC.e, approve →
-  deposit → fill with live status. Spender is asserted against the audited
-  `SPOKE_POOL_BY_CHAIN` before signing.
+- **Wallet connect** via Privy (Polygon).
+- **Onboarding**: works out the possible Polymarket account addresses of the
+  connected wallet, checks which exist on Polygon and picks the one with the most
+  money (`lib/polymarketAccounts.ts`, `/api/find-proxy`). Nothing is pasted.
+  Places that need an account show a "Link account" button.
+- **Funding**: deposit addresses from Polymarket's service, with the state of
+  recent deposits (`AddFundsDialog`).
 - **Trading**: limit + market orders with live order-book slippage estimate;
-  sell + one-click close (single + close-all); in-app allowance approval (no
-  polymarket.com hop). Builder code rides every order.
+  sell + one-click close (single + close-all). Missing approvals are named before
+  signing (`ApprovalNotice`), with a link to Polymarket for wallets the relayer
+  doesn't serve. The builder code is on every order.
 - **Live market data**: singleton WS (`polymarketWs`) → live order book,
   recent-trades ticker, live mid, top-50 live prices on the screener, whale-fill
   ticker, order-flow pressure bar.
@@ -58,11 +102,13 @@ follow-ups (see "2026-05-16 review" below).
 - **Embeds** (`/embed/[slug]`), legal pages, PWA install, first-visit tour.
 
 ### Data pipeline (cron)
-- `data-refresh.yml` every 15 min — prices (Binance → CryptoCompare fallback;
-  Binance 451s from GH US runners).
-- `data-rebuild.yml` every 6 h — full pipeline.
-- `/api/health` snapshot age typically < 15 min. Workflows on `checkout@v5` +
-  `setup-python@v6`.
+- `data-refresh.yml` every 4 h: dump, parse, enrich; commits only the finished
+  snapshot.
+- `data-rebuild.yml` every 12 h: the same steps, and commits the raw files too.
+- `leaderboard-stats.yml` daily.
+- GitHub often starts these jobs an hour or more late. `/api/health` answers 503
+  once the snapshot is older than 12 h.
+- Data commits don't deploy the site. Its servers read the snapshot from GitHub.
 
 ---
 
@@ -95,26 +141,21 @@ Follow-ups (this session):
 ## Deferred backlog (carried forward)
 
 Refactors (behavior-touching — want UI verification):
-1. **Shared `Modal` shell** across 6 dialogs. `OrderTicket` + `BridgeDialog`
-   have bespoke "don't close mid-transaction" Escape logic — verify by hand.
-2. **`closePosition`/`cancelAll` extraction** to `lib/orderActions.ts`.
-3. **Adopt `usePolledResource`** in the remaining single-consumer loops
+1. **Adopt `usePolledResource`** in the remaining single-consumer loops
    (`useFollowedActivityFeed`, `ActivityView`, `BuilderStatsView`). NOT
    `useFillNotifications` (bespoke diffing) / `useBalanceAllowance` (SDK shape).
 
 Features / infra:
-4. **Full Web Push** (Service Worker + VAPID + backend) — current notifications
+2. **Full Web Push** (Service Worker + VAPID + backend) — current notifications
    are tab-open only.
-5. **Disqus**: set `NEXT_PUBLIC_DISQUS_SHORTNAME` on Vercel to light up comments.
-6. **Snapshot timestamp** in `enrich_state.py` (`_meta.generatedAt`) so the
-   age reflects pipeline-run time, not build time.
-7. **Bridge**: optional revoke-approval affordance (infinite approval is on).
-8. **Onramper** fiat on-ramp widget (embeds cleanly, unlike bridge UIs).
+3. **Disqus**: set `NEXT_PUBLIC_DISQUS_SHORTNAME` on Vercel to light up comments.
+4. **Wallet code on demand**: load Privy and wagmi only when someone connects, so
+   pages start faster.
+5. **Onramper** fiat on-ramp widget.
 
 Product (higher leverage — Builder Program now pays weekly USDC by attributed
 volume, so driving fills = revenue):
-9. **One-click "copy this fill"** from the follow feed.
-10. **Farm mode** — reward-optimized maker placement.
+6. **Farm mode** — reward-optimized maker placement.
 
 **DO NOT SHIP — B5 in-app account creation.** The factory
 `0xD3447596…` deploys proxies via `deploy(address[],bytes32[])` from a
@@ -133,17 +174,20 @@ handles returning users; send new users to polymarket.com once.
 - `app/api/find-proxy/route.ts` (Etherscan V2 lookup, cached + rate-limited)
 - `components/OrderTicket.tsx` — limit/market/sell/approve (fill math now in
   `lib/orderBook`). Most-touched file.
-- `components/BridgeDialog.tsx` + `lib/acrossBridge.ts` — embedded Across bridge
+- `components/AddFundsDialog.tsx` + `lib/deposit.ts` — deposit addresses
 - `components/DepositWalletDialog.tsx` — onboarding + auto-detect
-- `components/{ApprovalBanner,ConnectButton,PositionCard,TotalBalance}.tsx`
+- `components/{ApprovalNotice,FundingBanner,ConnectButton,PositionCard,TotalBalance}.tsx`
 - `components/Trigger{AlertButton,AlertsWatcher}.tsx` — Trigger Radar UI/mount
 
 ### Lib
 - `lib/polymarketWs.ts` — singleton WS, ref-counted, stale-socket-guarded
 - `lib/useLiveMarket.ts` — useLiveBook/Mid/LastTrade/MidMap/WhaleFeed/TradePressure
-- `lib/orderBook.ts` — pure `estimateMarketFill`
-- `lib/polymarket.ts` — SDK wrapper (placeLimitOrder/placeMarketOrder/
-  updateAllowance); BUILDER_CODE here
+- `lib/orderBook.ts` — pure order-book math: `estimateMarketFill`,
+  `marketPriceLimit`, `limitFillNow`
+- `lib/orderRules.ts` — what the form refuses, and the texts for replies and
+  errors
+- `lib/polymarket.ts` — SDK wrapper (placeLimitOrder/placeMarketOrder);
+  BUILDER_CODE here
 - `lib/useClobSession.tsx` — auth state machine (gen-token guarded)
 - `lib/useUserPositions.ts` — **shared** positions store (one poll/funder)
 - `lib/usePolledResource.ts` — generic poll hook
@@ -169,10 +213,9 @@ handles returning users; send new users to polymarket.com once.
 ### Vercel env vars (Production)
 - `NEXT_PUBLIC_PRIVY_APP_ID` — set
 - `NEXT_PUBLIC_SITE_URL=https://auspex.to`
-- `NEXT_PUBLIC_POLYGON_RPC_URL` — public RPC; swap for Alchemy/QuickNode at scale
+- `NEXT_PUBLIC_POLYGON_RPC_URL` — optional; without it `lib/polygonClient.ts` uses
+  public addresses
 - `POLYGONSCAN_API_KEY` — set (server-only; powers /api/find-proxy)
-- `NEXT_PUBLIC_ACROSS_API_KEY` / `NEXT_PUBLIC_ACROSS_INTEGRATOR_ID` — bridge
-  attribution (public by Across's integrator model)
 - `NEXT_PUBLIC_DISQUS_SHORTNAME` — **not set**; comments hidden until it is
 
 ### Local dev
@@ -186,9 +229,9 @@ npm run build                     # prebuild syncs ../data → ui/data
 ### Quick verification
 ```bash
 curl -s 'https://auspex.to/api/find-proxy?eoa=0x1111111111111111111111111111111111111111' | python3 -m json.tool
-#   → { "proxy": "0xb4fb45069b...", "count": 1, "factory": "0xd3447596..." }
+#   → { "proxy": …, "proxyType": "safe" | "proxy" | …, "signatureType": … }
 curl -s 'https://auspex.to/api/health' | python3 -m json.tool
-#   → status "ok", snapshotAgeSeconds < 900
+#   → status "ok", snapshotAgeSeconds below 43200
 gh run list --workflow=data-refresh.yml --limit 5 --repo gorillachimps/auspex
 ```
 

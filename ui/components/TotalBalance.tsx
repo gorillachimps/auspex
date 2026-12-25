@@ -1,39 +1,37 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Loader2, Wallet } from "lucide-react";
+import { stageOf } from "@/lib/dataApi";
 import { useClobSession } from "@/lib/useClobSession";
 import { useBalanceAllowance } from "@/lib/useBalanceAllowance";
-import { useEnsureClientOnMount } from "@/lib/useEnsureClientOnMount";
+import { sessionStep } from "@/lib/sessionStep";
+import { useAutoSignIn } from "@/lib/useAutoSignIn";
 import { useUserPositions } from "@/lib/useUserPositions";
 import { cn } from "@/lib/cn";
 import { fmtPctSigned, fmtUSD, fmtUSDSignedText } from "@/lib/format";
+import { StepNotice } from "./StepNotice";
 
 const fmtSignedUSD = fmtUSDSignedText;
 const fmtSignedPct = fmtPctSigned;
 
 /**
- * Headline total-balance widget for /portfolio. Aggregates:
+ * Headline total-balance widget for /portfolio:
  *
- *   total = liquid pUSD (collateral balance from the SDK)
- *         + sum of position.currentValue across all open Polymarket positions
+ *   total = pUSD in the account
+ *         + what all shares it holds are worth, unclaimed winnings included
  *
- *   unrealized P&L = sum of position.cashPnl across the same set
+ *   unrealized P&L = P&L of the positions that are still open
  *
- * No double-counting: data-api `/positions` excludes already-closed (net zero)
- * outcomes by construction, and pUSD is the user's free collateral — orthogonal
- * to the in-positions value.
+ * Positions are public, but the cash needs a sign-in to Polymarket, and so does
+ * selling. While that is missing, this shows the button for it.
  *
  * Renders nothing when the wallet isn't connected, so the portfolio page stays
  * clean for unauthenticated viewers.
  */
 export function TotalBalance() {
   const session = useClobSession();
-  // Navigating to /portfolio is intentful — the user wants to see their
-  // balances. Auto-derive CLOB credentials on mount so the Liquid pUSD
-  // tile populates without requiring a separate "Sign in to load balance"
-  // click. Safe even when status isn't "linked"; the hook no-ops then.
-  useEnsureClientOnMount();
+  useAutoSignIn();
   const allowance = useBalanceAllowance(session.client);
   const positions = useUserPositions(session.funderAddress);
 
@@ -42,35 +40,40 @@ export function TotalBalance() {
     const liquid =
       allowance.balance != null ? Number(allowance.balance) / 1_000_000 : 0;
     const ps = positions.positions ?? [];
-    const inPositions = ps.reduce(
-      (s, p) => s + (Number.isFinite(p.currentValue) ? p.currentValue : 0),
-      0,
-    );
-    const cashPnl = ps.reduce(
-      (s, p) => s + (Number.isFinite(p.cashPnl) ? p.cashPnl : 0),
-      0,
-    );
-    const initialValue = ps.reduce(
-      (s, p) =>
-        s + (Number.isFinite(p.initialValue) ? p.initialValue : 0),
-      0,
-    );
+    const inPositions = ps.reduce((s, p) => s + p.currentValue, 0);
+    const open = ps.filter((p) => stageOf(p) === "open");
+    const cashPnl = open.reduce((s, p) => s + p.cashPnl, 0);
+    const initialValue = open.reduce((s, p) => s + p.initialValue, 0);
     const total = liquid + inPositions;
     const pctPnl = initialValue > 0 ? (cashPnl / initialValue) * 100 : 0;
-    return { liquid, inPositions, cashPnl, total, pctPnl, count: ps.length };
+    const won = ps.filter((p) => stageOf(p) === "won").length;
+    return {
+      liquid,
+      inPositions,
+      cashPnl,
+      total,
+      pctPnl,
+      count: open.length,
+      won,
+    };
   }, [allowance.balance, positions.positions]);
 
-  // Render in both "linked" (creds derivation in flight / about to fire on
-  // mount-effect) AND "ready". The skeleton state on the tiles handles the
-  // brief gap where allowance is still null.
-  if (session.status !== "ready" && session.status !== "linked") return null;
+  // Someone who signed in before waits a moment at most, too short for a message.
+  const waiting = session.status === "loading" || session.status === "deriving";
+  const [longWait, setLongWait] = useState(false);
+  useEffect(() => {
+    setLongWait(false);
+    if (!waiting) return;
+    const id = setTimeout(() => setLongWait(true), 400);
+    return () => clearTimeout(id);
+  }, [waiting]);
 
-  // Track liquid and position data independently so each tile can show its
-  // own skeleton while the other has resolved. Previously a single
-  // "loadingFirstPass" flag flipped to false as soon as either source
-  // returned, which made the liquid tile flash "$0.00" in the brief window
-  // between positions arriving (no creds needed) and ensureClient completing
-  // (creds derived). Now each tile is independently aware of its load state.
+  if (!session.funderAddress) return null;
+  const step = waiting && !longWait ? null : sessionStep(session);
+  const signedOut = session.status === "linked" || session.status === "error";
+
+  // The cash and the positions come from different places, so each tile shows on
+  // its own whether it is still loading.
   const liquidLoading = allowance.balance == null;
   const positionsLoading = positions.positions == null;
   const allLoading = liquidLoading && positionsLoading;
@@ -90,7 +93,9 @@ export function TotalBalance() {
 
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span className="tabular text-3xl font-semibold tracking-tight text-foreground">
-          {liquidLoading || positionsLoading ? (
+          {signedOut ? (
+            "—"
+          ) : liquidLoading || positionsLoading ? (
             <span className="inline-block h-8 w-32 animate-pulse rounded bg-surface-2" />
           ) : (
             fmtUSD(stats.total)
@@ -123,8 +128,10 @@ export function TotalBalance() {
       <div className="mt-3 grid gap-3 sm:grid-cols-3">
         <Tile
           label="Available to trade"
-          value={liquidLoading ? null : fmtUSD(stats.liquid)}
-          hint="USDC you can spend on new orders"
+          value={
+            signedOut ? "—" : liquidLoading ? null : fmtUSD(stats.liquid)
+          }
+          hint="pUSD you can spend on new orders"
         />
         <Tile
           label="In positions"
@@ -133,8 +140,10 @@ export function TotalBalance() {
             positionsLoading
               ? undefined
               : stats.count > 0
-                ? `${stats.count} open outcome${stats.count === 1 ? "" : "s"}`
-                : "No open positions"
+                ? `${stats.count} open position${stats.count === 1 ? "" : "s"}`
+                : stats.won > 0
+                  ? "Settled, ready to redeem"
+                  : "No open positions"
           }
         />
         <Tile
@@ -150,6 +159,7 @@ export function TotalBalance() {
           }
         />
       </div>
+      {step ? <StepNotice step={step} className="mt-3" /> : null}
     </section>
   );
 }
