@@ -69,6 +69,13 @@ const REMOTE_TIMEOUT_MS = 8_000;
 // spent on an unchanged file. raw.githubusercontent.com caches files
 // for 5 minutes, so checking more often than this would not see changes sooner.
 const META_CHECK_INTERVAL_MS = 5 * 60_000;
+// GitHub caches the meta and the data file separately, so for up to 5 minutes
+// after a commit the new meta can arrive with the old data. A copy loaded this
+// soon after its snapshotAt is downloaded again at the next check; otherwise
+// the old rows would pass for current until the following snapshot, hours
+// later. The pipeline commits within a second of snapshotAt, so 10 minutes
+// leaves a margin.
+const PAIR_SETTLE_MS = 10 * 60_000;
 
 // Plain node:https rather than fetch(), so these requests don't shorten the
 // ISR windows of the pages that read the snapshot (see lib/httpGet.ts).
@@ -118,7 +125,7 @@ type Loaded = {
   source: "remote" | "disk";
 };
 
-let cached: (Loaded & { at: number }) | null = null;
+let cached: (Loaded & { at: number; settled: boolean }) | null = null;
 let refreshing: Promise<Loaded> | null = null;
 
 function load(): Promise<Loaded> {
@@ -136,7 +143,7 @@ function load(): Promise<Loaded> {
 }
 
 async function refresh(): Promise<Loaded> {
-  if (cached?.source === "remote") {
+  if (cached?.source === "remote" && cached.settled) {
     const meta = await fetchRemote("snapshot-meta.json");
     const metaAt = meta ? parseSnapshotAt(meta) : null;
     // Keep the parsed copy unless the remote snapshot is newer. A failed check
@@ -157,17 +164,21 @@ async function refresh(): Promise<Loaded> {
     fetchRemote("snapshot-meta.json"),
   ]);
   const remoteAt = remoteMeta ? parseSnapshotAt(remoteMeta) : null;
+  const olderThanCached =
+    cached?.source === "remote" &&
+    remoteAt !== null &&
+    Date.parse(remoteAt) < Date.parse(cached.snapshotAt);
 
   let buf: string;
   let snapshotAt: string;
   let source: Loaded["source"];
-  if (remoteData && remoteAt) {
+  if (remoteData && remoteAt && !olderThanCached) {
     buf = remoteData;
     snapshotAt = remoteAt;
     source = "remote";
   } else if (cached?.source === "remote") {
-    // The download failed after the meta check saw a new snapshot. The copy in
-    // memory is still newer than the bundled one; keep it and retry later.
+    // The download failed, or a CDN edge answered with an older snapshot. The
+    // copy in memory is newer than either alternative; keep it and retry later.
     cached = { ...cached, at: Date.now() };
     return cached;
   } else {
@@ -218,7 +229,8 @@ async function refresh(): Promise<Loaded> {
     throw new Error(`enriched-markets.json (${source}): parsed to 0 markets`);
   }
   const rows = raw.map(projectToRow);
-  cached = { rows, raw, snapshotAt, source, at: Date.now() };
+  const settled = Date.now() - Date.parse(snapshotAt) >= PAIR_SETTLE_MS;
+  cached = { rows, raw, snapshotAt, source, at: Date.now(), settled };
   return cached;
 }
 
