@@ -42,6 +42,22 @@ WINDOW_DAYS = [0, 1, 2, 4, 7, 14, 30, 60, 120, 240, 500, 1000, None]
 # split-on-cap handles the wider window's density.
 PAST_FLOOR_DAYS = -30
 OUT_PATH = Path(__file__).parent / "data" / "crypto-events.json"
+# Seconds to wait before asking for a page again after a failure.
+RETRY_AFTER = [2, 5, 15]
+
+
+def get_events(params: dict) -> list:
+    for wait in [*RETRY_AFTER, None]:
+        try:
+            r = requests.get(f"{GAMMA}/events", params=params, timeout=30)
+            r.raise_for_status()
+            return r.json()
+        except (requests.RequestException, ValueError) as e:
+            if wait is None:
+                raise
+            print(f"  page failed ({e}), trying again in {wait}s")
+            time.sleep(wait)
+    raise AssertionError("unreachable")
 
 
 def fetch_page(offset: int, end_min: str | None, end_max: str | None) -> list:
@@ -56,9 +72,7 @@ def fetch_page(offset: int, end_min: str | None, end_max: str | None) -> list:
         params["end_date_min"] = end_min
     if end_max:
         params["end_date_max"] = end_max
-    r = requests.get(f"{GAMMA}/events", params=params, timeout=30)
-    r.raise_for_status()
-    return r.json()
+    return get_events(params)
 
 
 def crawl_window(end_min: str | None, end_max: str | None, by_id: dict) -> bool:
@@ -129,6 +143,16 @@ def main() -> None:
             )
 
     events = list(by_id.values())
+    # A crawl that comes back mostly empty is a fault at Polymarket, not
+    # thousands of markets closing at once. Stop, so the site keeps the last
+    # good list.
+    if OUT_PATH.exists():
+        before = len(json.loads(OUT_PATH.read_text()))
+        if len(events) < before / 2:
+            raise SystemExit(
+                f"Only {len(events)} events, the last crawl had {before}. "
+                "Nothing written."
+            )
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(json.dumps(events, separators=(",", ":")))
 

@@ -6,13 +6,14 @@ source (where feasible) and computes the live divergence between Polymarket's
 implied probability and the live state of the criterion.
 
 v1 fetchers:
-  binance_price  — Binance public ticker; distance and trigger_pct vs threshold
-  others         — placeholder state; show rules link in UI
+  binance_price  — Binance public ticker; distance to the level or range
+  others         — no live value; the UI links to Polymarket's rules
 
 Output: data/enriched-markets.json
 """
 
 import json
+import math
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,6 +38,9 @@ BINANCE_HOSTS = [
     "https://data-api.binance.vision/api/v3/ticker/price",
     "https://api.binance.com/api/v3/ticker/price",
 ]
+# Coins that Binance delisted keep their last price in the ticker forever, so a
+# price counts only if the pair has traded within this time.
+STALE_PRICE_MS = 24 * 3600 * 1000
 # CryptoCompare was the fallback, but as of 2026-06-09 its keyless endpoint
 # returns 401 (now requires an API key). Kept as a best-effort tier in case it
 # is restored or a key is added; the pipeline no longer depends on it.
@@ -60,13 +64,37 @@ def fetch_binance_prices(symbols: list[str]) -> dict[str, float]:
                 if row["symbol"] in wanted
             }
             if out:
-                return out
+                return drop_stale_prices(host, out)
         except requests.RequestException as e:
             last_exc = e
             continue
     if last_exc is not None:
         raise last_exc
     return {}
+
+
+def drop_stale_prices(ticker_url: str, prices: dict[str, float]) -> dict[str, float]:
+    """Remove pairs that no longer trade, e.g. XMR/USDT: delisted in 2024 and
+    still quoted at $118.70. Keeps everything if the check itself fails."""
+    url = ticker_url.replace("/ticker/price", "/ticker/24hr")
+    try:
+        r = requests.get(
+            url,
+            params={
+                "type": "MINI",
+                "symbols": json.dumps(sorted(prices), separators=(",", ":")),
+            },
+            timeout=15,
+        )
+        r.raise_for_status()
+        oldest = time.time() * 1000 - STALE_PRICE_MS
+        stale = {t["symbol"] for t in r.json() if t["closeTime"] < oldest}
+    except (requests.RequestException, ValueError, KeyError, TypeError) as e:
+        print(f"  couldn't check for delisted pairs ({e}); keeping all prices.")
+        return prices
+    if stale:
+        print(f"  ignoring pairs that no longer trade: {', '.join(sorted(stale))}")
+    return {k: v for k, v in prices.items() if k not in stale}
 
 
 def fetch_cryptocompare_prices(symbols: list[str]) -> dict[str, float]:
@@ -138,85 +166,56 @@ def fetch_prices(symbols: list[str]) -> dict[str, float]:
     return {}
 
 
-def enrich_binance_price(m: dict, prices: dict[str, float]) -> dict:
-    pair = m.get("pair")  # e.g. "BTC/USDT"
-    if not pair:
-        return {"state": "no_pair", "ambiguity": True}
-    binance_symbol = pair.replace("/", "")  # "BTCUSDT"
-    spot = prices.get(binance_symbol)
-    if spot is None:
-        return {"state": "symbol_not_on_binance", "ambiguity": True}
-
-    threshold = m["threshold_value"]
-    op = m["threshold_op"]
-
-    # A zero (or missing) threshold makes distance_to_trigger — computed below
-    # as a fraction of the threshold — undefined, and previously crashed the
-    # whole enrich pass with ZeroDivisionError (taking down both data-rebuild
-    # and the 15-min data-refresh). Treat it like the un-priceable cases above
-    # so the degenerate market is excluded from the live screener instead of
-    # killing the run.
-    if not threshold:
-        return {"state": "zero_threshold", "ambiguity": True}
-
-    # Distance: positive means spot is on the "wrong side" of threshold
-    # (i.e., further from triggering). Negative or zero means already triggered.
+def distance_to_yes(op: str, level: float, upper: float | None, spot: float) -> float:
+    """Move the price still needs to be on the YES side, as a share of the
+    current price: 0.05 = 5%. Zero or negative = it is on the YES side now, by
+    that margin. ui/lib/priceRule.ts repeats this formula for live prices."""
+    if op == "between":
+        if spot < level:
+            return (level - spot) / spot
+        if spot >= upper:
+            return (spot - upper) / spot
+        return -min(spot - level, upper - spot) / spot
     if op == ">=":
-        already_triggered = spot >= threshold
-        distance_to_trigger = (threshold - spot) / threshold  # +ve fraction needed to rise
-    else:  # "<="
-        already_triggered = spot <= threshold
-        distance_to_trigger = (spot - threshold) / threshold  # +ve fraction needed to fall
+        return (level - spot) / spot
+    return (spot - level) / spot
 
+
+def enrich_binance_price(m: dict, prices: dict[str, float]) -> dict:
+    spot = prices.get(m["pair"].replace("/", ""))  # "BTC/USDT" → "BTCUSDT"
+    if not spot:
+        return {"state": "deferred"}
+
+    distance = distance_to_yes(
+        m["threshold_op"], m["threshold_value"], m.get("threshold_upper"), spot
+    )
     return {
         "state": "live",
         "current_value": spot,
-        "current_value_unit": "USD",
-        "threshold_value": threshold,
-        "threshold_op": op,
-        "already_triggered": already_triggered,
-        "distance_to_trigger_pct": distance_to_trigger,  # fraction; e.g. 0.716 = needs +71.6%
-    }
-
-
-def enrich_passthrough(m: dict, fam: str) -> dict:
-    return {
-        "state": "deferred",
-        "ambiguity": True,
-        "reason": {
-            "fdv_after_launch": "Token not yet launched, or FDV fetcher pending wiring.",
-            "public_sale": "Per-project sale-page fetcher pending wiring.",
-            "holdings_event": "On-chain/Arkham fetcher pending wiring.",
-            "subjective": "Resolves by Polymarket-team consensus reading; no machine-readable Δ.",
-            "unmatched": "Bespoke market; rules text on Polymarket.",
-        }.get(fam, "Pending wiring."),
+        # Only markets where any touch counts can be decided before their end
+        # date. The others settle on one closing price at the end date.
+        "already_triggered": m["observation"] == "touch" and distance <= 0,
+        "distance_to_trigger_pct": round(distance, 6),
     }
 
 
 def compute_resolution_confidence(m: dict, live: dict) -> Optional[float]:
-    """Composite 0-100 score combining how close the criterion is to triggering,
-    how much time is left, and the volume signal. Higher = more 'about to flip'.
-    Only computed when we have a live price comparison."""
-    if live.get("state") != "live":
+    """The UI's "flip score", 0-100: how easily the outcome can still change.
+    High when the price is near its line on either side, the end date is close
+    and volume is high. It says nothing about which side wins. None without a
+    live price, or once the market is decided."""
+    if live.get("state") != "live" or live["already_triggered"]:
         return None
 
-    dist = live.get("distance_to_trigger_pct")
-    if dist is None:
-        return None
-
-    # 1. Distance score: 100 if already triggered, decays exponentially with distance.
-    if live["already_triggered"]:
-        dist_score = 100.0
-    else:
-        # 0% distance → 80; 50% → ~30; 100% → ~10; 200% → ~1
-        dist_score = 100.0 * pow(2.71828, -2.5 * abs(dist))
+    # 1. Distance: 0% → 100; 10% → 78; 50% → 29; 100% → 8
+    dist = live["distance_to_trigger_pct"]
+    dist_score = 100.0 * math.exp(-2.5 * abs(dist))
 
     # 2. Time-pressure: closer to resolution = more weight on current state
     end = m.get("end_date")
     days_left = None
     if end:
         try:
-            from datetime import datetime, timezone
             t = datetime.fromisoformat(end.replace("Z", "+00:00"))
             days_left = max(0, (t - datetime.now(timezone.utc)).total_seconds() / 86400)
         except Exception:
@@ -253,6 +252,11 @@ def compute_resolution_confidence(m: dict, live: dict) -> Optional[float]:
     return round(rc, 1)
 
 
+# Parser output that the site doesn't read. Left out of the snapshot because
+# every server instance downloads and parses that file.
+NOT_IN_SNAPSHOT = ("event_title", "last_price", "ambiguity", "note", "candle_interval")
+
+
 def main() -> None:
     rows = json.loads(IN.read_text())
 
@@ -272,10 +276,10 @@ def main() -> None:
         if fam == "binance_price":
             live = enrich_binance_price(r, prices)
         else:
-            live = enrich_passthrough(r, fam)
+            live = {"state": "deferred"}
 
         rc = compute_resolution_confidence(r, live)
-        out = dict(r)
+        out = {k: v for k, v in r.items() if k not in NOT_IN_SNAPSHOT}
         out["live"] = live
         out["resolution_confidence"] = rc
         enriched.append(out)

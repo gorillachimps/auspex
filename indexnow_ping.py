@@ -9,9 +9,10 @@ key below is deliberately public and verified by engines fetching KEY_LOCATION.
 Modes:
   python3 indexnow_ping.py --diff-head
       Submit market URLs whose slugs are NEW in data/enriched-markets.json
-      relative to HEAD~1 (used by the data-rebuild workflow right after its
-      data commit — HEAD~1 is then the pre-rebuild snapshot). Exits 0 always:
-      indexing pings must never fail the pipeline.
+      relative to HEAD~1 (used by both data workflows right after their data
+      commit, when HEAD~1 is the previous snapshot). Up/Down markets are left
+      out: they are over within hours. Exits 0 always: indexing pings must
+      never fail the pipeline.
   python3 indexnow_ping.py --sitemap
       One-shot bulk submit of every URL currently in the live sitemap
       (initial kickstart; protocol caps a single POST at 10,000 URLs).
@@ -66,7 +67,9 @@ def slugs_of(raw: bytes) -> set[str]:
         return {
             m["slug"]
             for m in json.loads(raw)
-            if isinstance(m, dict) and isinstance(m.get("slug"), str)
+            if isinstance(m, dict)
+            and isinstance(m.get("slug"), str)
+            and m.get("family") != "up_down"
         }
     except (ValueError, TypeError):
         return set()

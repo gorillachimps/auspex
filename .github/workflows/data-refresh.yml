@@ -1,17 +1,22 @@
 name: data-refresh
 
-# Re-runs the price-enrichment step (~1s) to refresh snapshot odds/volumes.
+# Rebuilds the snapshot the site reads: open markets with their odds, volumes and
+# levels. Takes about a minute.
+#   1. dump_crypto_events.py: all open crypto events, from Polymarket
+#   2. parse_rules.py: type, level and end date of each market
+#   3. enrich_state.py: Binance prices, distances and scores
 #
-# Cadence history: 15 min → 2 h (2026-07-26, Fluid-CPU cap) → 4 h (2026-08-06,
-# Pro credit burn). Every data
-# commit triggers a Vercel deploy, and each deploy resets the ISR cache for
-# ~2,500 crawl-promoted pages — at ~23 deploys/day, crawler re-renders were
-# the dominant CPU burn. Live PRICES don't depend on this workflow (they come
-# from Binance per-request via lib/livePrices + client polling); this refresh
-# only ages implied odds/volumes, which the UI labels with an honest
-# snapshot-age chip.
+# Until 2026-12-25 this ran only step 3 on the market list of the last
+# data-rebuild, so markets that had paid out stayed on the site as open for up to
+# 12 hours, and odds and volumes were as old as that list.
 #
-# To rebuild the full dataset (pick up new markets), see data-rebuild.yml.
+# Only the finished snapshot is committed here. The raw files are large and
+# data-rebuild.yml commits them twice a day. When a step fails, nothing is
+# committed and the site keeps the previous snapshot.
+#
+# Data commits don't build the site on Vercel (ui/scripts/vercel-ignore-build.sh).
+# Its servers pick up the new snapshot from GitHub. Coin prices and the odds in
+# the table don't wait for this job; the browser reads those live.
 
 on:
   schedule:
@@ -32,7 +37,7 @@ concurrency:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
         with:
@@ -45,10 +50,15 @@ jobs:
       - name: Install pipeline deps
         run: |
           python -m pip install --upgrade pip
-          # Only what enrich_state.py needs — no SDK, no signing.
           pip install requests python-dotenv
 
-      - name: Run enrich_state.py
+      - name: dump_crypto_events
+        run: python dump_crypto_events.py
+
+      - name: parse_rules
+        run: python parse_rules.py
+
+      - name: enrich_state
         run: python enrich_state.py
 
       - name: Commit if changed
@@ -69,3 +79,8 @@ jobs:
           git add data/enriched-markets.json data/snapshot-meta.json
           git commit -m "data: refresh enriched snapshot ($(date -u +%H:%MZ))"
           git push
+
+      # Tell Bing and Yandex about new markets. Never fails the job.
+      - name: IndexNow ping (new markets)
+        continue-on-error: true
+        run: python indexnow_ping.py --diff-head

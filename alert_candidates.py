@@ -124,6 +124,9 @@ def main() -> None:
         live = m.get("live") or {}
         if live.get("state") != "live" or live.get("already_triggered"):
             continue
+        # Markets settled on one closing price have no trigger to be near.
+        if m.get("observation") != "touch":
+            continue
         dist = live.get("distance_to_trigger_pct")
         if not isinstance(dist, (int, float)) or not (0 < dist <= args.max_distance):
             continue
