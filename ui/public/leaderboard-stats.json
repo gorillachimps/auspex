@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-31T12:50:16.078Z",
-  "count": 176,
+  "generatedAt": "2027-01-01T13:20:54.234Z",
+  "count": 177,
   "stats": {
     "0x56687bf447db6ffa42ffe2204a05edaa20f55839": {
       "winRate": null,
@@ -98,17 +98,17 @@
       "realized30d": 0,
       "realizedTotal": 0
     },
-    "0xf0318c32136c2db7fec88b84869aee6a1106c80c": {
-      "winRate": 0.3157894736842105,
-      "closedCount": 38,
-      "realized30d": 3265,
-      "realizedTotal": 3265
-    },
     "0x821dab0565ebf5b327f51db06223fdcfe01acf16": {
       "winRate": null,
       "closedCount": 0,
       "realized30d": 0,
       "realizedTotal": 0
+    },
+    "0xf0318c32136c2db7fec88b84869aee6a1106c80c": {
+      "winRate": 0.3157894736842105,
+      "closedCount": 38,
+      "realized30d": 3265,
+      "realizedTotal": 3265
     },
     "0x8119010a6e589062aa03583bb3f39ca632d9f887": {
       "winRate": null,
@@ -141,10 +141,10 @@
       "realizedTotal": 0
     },
     "0xfea31bc088000ff909be1dfd8d0e3f2c7ef2d227": {
-      "winRate": 0.3486682808716707,
-      "closedCount": 413,
-      "realized30d": 24029,
-      "realizedTotal": 82616
+      "winRate": 0.33910891089108913,
+      "closedCount": 404,
+      "realized30d": 24005,
+      "realizedTotal": 82606
     },
     "0x23786fdad0073692157c6d7dc81f281843a35fcb": {
       "winRate": null,
@@ -308,17 +308,17 @@
       "realized30d": 0,
       "realizedTotal": 0
     },
+    "0x5fdd66ffd0325d4e8d1d86fbec50caa31770a747": {
+      "winRate": null,
+      "closedCount": 0,
+      "realized30d": 0,
+      "realizedTotal": 0
+    },
     "0x17db3fcd93ba12d38382a0cade24b200185c5f6d": {
       "winRate": 0.02973977695167286,
       "closedCount": 269,
       "realized30d": 0,
       "realizedTotal": -202539
-    },
-    "0xf705fa045201391d9632b7f3cde06a5e24453ca7": {
-      "winRate": 0.44879898862199746,
-      "closedCount": 791,
-      "realized30d": -3464,
-      "realizedTotal": -3464
     },
     "0x03e8a544e97eeff5753bc1e90d46e5ef22af1697": {
       "winRate": 1,
@@ -326,13 +326,13 @@
       "realized30d": 0,
       "realizedTotal": 7342
     },
-    "0xfe787d2da716d60e8acff57fb87eb13cd4d10319": {
-      "winRate": null,
-      "closedCount": 0,
-      "realized30d": 0,
-      "realizedTotal": 0
+    "0xf705fa045201391d9632b7f3cde06a5e24453ca7": {
+      "winRate": 0.39486552567237165,
+      "closedCount": 818,
+      "realized30d": -23633,
+      "realizedTotal": -23633
     },
-    "0x5fdd66ffd0325d4e8d1d86fbec50caa31770a747": {
+    "0xfe787d2da716d60e8acff57fb87eb13cd4d10319": {
       "winRate": null,
       "closedCount": 0,
       "realized30d": 0,
@@ -341,6 +341,12 @@
     "0x36a3f17401e395ef4cb1b7f42bcdb8ab8e15fafb": {
       "winRate": null,
       "closedCount": 0,
+      "realized30d": 0,
+      "realizedTotal": 0
+    },
+    "0xed107a85a4585a381e48c7f7ca4144909e7dd2e5": {
+      "winRate": 0,
+      "closedCount": 32,
       "realized30d": 0,
       "realizedTotal": 0
     },
@@ -362,17 +368,11 @@
       "realized30d": 0,
       "realizedTotal": 0
     },
-    "0xed107a85a4585a381e48c7f7ca4144909e7dd2e5": {
-      "winRate": 0,
-      "closedCount": 33,
-      "realized30d": 0,
-      "realizedTotal": 0
-    },
-    "0x44c1dfe43260c94ed4f1d00de2e1f80fb113ebc1": {
-      "winRate": 0.7523809523809524,
-      "closedCount": 420,
-      "realized30d": 595,
-      "realizedTotal": -106570
+    "0xbaa2bcb5439e985ce4ccf815b4700027d1b92c73": {
+      "winRate": 0.2603129445234708,
+      "closedCount": 703,
+      "realized30d": -5563,
+      "realizedTotal": 3691
     },
     "0xd7f85d0eb0fe0732ca38d9107ad0d4d01b1289e4": {
       "winRate": 0.039045553145336226,
@@ -386,11 +386,17 @@
       "realized30d": 0,
       "realizedTotal": 0
     },
-    "0xbaa2bcb5439e985ce4ccf815b4700027d1b92c73": {
-      "winRate": 0.2603129445234708,
-      "closedCount": 703,
-      "realized30d": -5563,
-      "realizedTotal": 3691
+    "0x67542c3219b37fd1610aad290676ff91cdbfe3bc": {
+      "winRate": 0.4722222222222222,
+      "closedCount": 36,
+      "realized30d": 42,
+      "realizedTotal": 312
+    },
+    "0x44c1dfe43260c94ed4f1d00de2e1f80fb113ebc1": {
+      "winRate": 0.7470449172576832,
+      "closedCount": 423,
+      "realized30d": 846,
+      "realizedTotal": -106332
     },
     "0xb786b8b6335e77dfad19928313e97753039cb18d": {
       "winRate": 0.4666666666666667,
@@ -398,29 +404,17 @@
       "realized30d": 0,
       "realizedTotal": -176
     },
-    "0x67542c3219b37fd1610aad290676ff91cdbfe3bc": {
-      "winRate": 0.45454545454545453,
-      "closedCount": 33,
-      "realized30d": 1,
-      "realizedTotal": 271
-    },
-    "0x8c0b024c17831a0dde038547b7e791ae6a0d7aa5": {
-      "winRate": 0.7893462469733656,
-      "closedCount": 413,
-      "realized30d": -5447,
-      "realizedTotal": -5447
-    },
     "0xac44cb78be973ec7d91b69678c4bdfa7009afbd7": {
       "winRate": null,
       "closedCount": 0,
       "realized30d": 0,
       "realizedTotal": 0
     },
-    "0x9d84ce0306f8551e02efef1680475fc0f1dc1344": {
-      "winRate": 0.030696576151121605,
-      "closedCount": 847,
-      "realized30d": -22182,
-      "realizedTotal": -35250
+    "0x8c0b024c17831a0dde038547b7e791ae6a0d7aa5": {
+      "winRate": 0.7898550724637681,
+      "closedCount": 414,
+      "realized30d": -4650,
+      "realizedTotal": -4650
     },
     "0x7fb7ad0d194d7123e711e7db6c9d418fac14e33d": {
       "winRate": 0,
@@ -434,11 +428,23 @@
       "realized30d": 0,
       "realizedTotal": 45978
     },
+    "0x9d84ce0306f8551e02efef1680475fc0f1dc1344": {
+      "winRate": 0.030696576151121605,
+      "closedCount": 847,
+      "realized30d": -22182,
+      "realizedTotal": -35250
+    },
     "0xa9878e59934ab507f9039bcb917c1bae0451141d": {
       "winRate": 0.6498397435897436,
       "closedCount": 1248,
       "realized30d": 0,
       "realizedTotal": 638
+    },
+    "0x0c0e270cf879583d6a0142fc817e05b768d0434e": {
+      "winRate": 0.019330855018587362,
+      "closedCount": 1345,
+      "realized30d": -207,
+      "realizedTotal": -207
     },
     "0x1109da04152c38666464f5adb5d7c55618810b2c": {
       "winRate": null,
@@ -470,19 +476,13 @@
       "realized30d": 0,
       "realizedTotal": 0
     },
-    "0x0c0e270cf879583d6a0142fc817e05b768d0434e": {
-      "winRate": 0.01881331403762663,
-      "closedCount": 1382,
-      "realized30d": -207,
-      "realizedTotal": -207
-    },
-    "0x63ce342161250d705dc0b16df89036c8e5f9ba9a": {
+    "0xcc500cbcc8b7cf5bd21975ebbea34f21b5644c82": {
       "winRate": null,
       "closedCount": 0,
       "realized30d": 0,
       "realizedTotal": 0
     },
-    "0xcc500cbcc8b7cf5bd21975ebbea34f21b5644c82": {
+    "0x63ce342161250d705dc0b16df89036c8e5f9ba9a": {
       "winRate": null,
       "closedCount": 0,
       "realized30d": 0,
@@ -542,6 +542,18 @@
       "realized30d": 0,
       "realizedTotal": -39051
     },
+    "0x3a8aa345d5db7ec5138298c8c4f4540259be7699": {
+      "winRate": 0.021505376344086023,
+      "closedCount": 558,
+      "realized30d": -2679,
+      "realizedTotal": -70172
+    },
+    "0xbca08c1bc204a34f2fddbe47b438b9bd42ac9705": {
+      "winRate": null,
+      "closedCount": 0,
+      "realized30d": 0,
+      "realizedTotal": 0
+    },
     "0xd1c537b2a7cba8d365e111bffb9de7b205e2cbd0": {
       "winRate": null,
       "closedCount": 0,
@@ -578,15 +590,9 @@
       "realized30d": 0,
       "realizedTotal": 429
     },
-    "0xbca08c1bc204a34f2fddbe47b438b9bd42ac9705": {
-      "winRate": null,
-      "closedCount": 0,
-      "realized30d": 0,
-      "realizedTotal": 0
-    },
     "0xf2f6af4f27ec2dcf4072095ab804016e14cd5817": {
-      "winRate": 0.20491803278688525,
-      "closedCount": 244,
+      "winRate": 0.20080321285140562,
+      "closedCount": 249,
       "realized30d": 0,
       "realizedTotal": 35410
     },
@@ -596,17 +602,11 @@
       "realized30d": 0,
       "realizedTotal": 0
     },
-    "0x7c3db723f1d4d8cb9c550095203b686cb11e5c6b": {
-      "winRate": 0.5480225988700564,
-      "closedCount": 1062,
-      "realized30d": 25704,
-      "realizedTotal": 25704
-    },
     "0xe9076a87c5ed90ef16e6fe6529c943baeca0cff6": {
-      "winRate": 0.6025878003696857,
-      "closedCount": 541,
-      "realized30d": 10637,
-      "realizedTotal": 10637
+      "winRate": 0.5473684210526316,
+      "closedCount": 475,
+      "realized30d": 12528,
+      "realizedTotal": 12528
     },
     "0x6480542954b70a674a74bd1a6015dec362dc8dc5": {
       "winRate": 0.22743682310469315,
@@ -615,10 +615,10 @@
       "realizedTotal": 427
     },
     "0xa61ef8773ec2e821962306ca87d4b57e39ff0abd": {
-      "winRate": 0.6349206349206349,
-      "closedCount": 2016,
-      "realized30d": 362,
-      "realizedTotal": 362
+      "winRate": 0.6398601398601399,
+      "closedCount": 2002,
+      "realized30d": 415,
+      "realizedTotal": 415
     },
     "0xd218e474776403a330142299f7796e8ba32eb5c9": {
       "winRate": null,
@@ -627,10 +627,10 @@
       "realizedTotal": 0
     },
     "0x6d3c5bd13984b2de47c3a88ddc455309aab3d294": {
-      "winRate": 0.3817097415506958,
-      "closedCount": 1006,
-      "realized30d": 461,
-      "realizedTotal": 461
+      "winRate": 0.5558343789209536,
+      "closedCount": 797,
+      "realized30d": 322,
+      "realizedTotal": 322
     },
     "0x0346afae2603313d2bbee96b628536c8cbe352a5": {
       "winRate": null,
@@ -639,10 +639,10 @@
       "realizedTotal": 0
     },
     "0xc8ab97a9089a9ff7e6ef0688e6e591a066946418": {
-      "winRate": 0.39491150442477874,
-      "closedCount": 904,
-      "realized30d": 144,
-      "realizedTotal": 144
+      "winRate": 0.42015209125475284,
+      "closedCount": 1052,
+      "realized30d": -615,
+      "realizedTotal": -615
     },
     "0x492442eab586f242b53bda933fd5de859c8a3782": {
       "winRate": null,
@@ -663,10 +663,10 @@
       "realizedTotal": 2
     },
     "0x568e3c383f356d2752fee2f61cee0998425286c9": {
-      "winRate": 0.4223512336719884,
-      "closedCount": 689,
-      "realized30d": 718,
-      "realizedTotal": -5071
+      "winRate": 0.430835734870317,
+      "closedCount": 694,
+      "realized30d": 798,
+      "realizedTotal": -5058
     },
     "0x2663daca3cecf3767ca1c3b126002a8578a8ed1f": {
       "winRate": 0,
@@ -693,10 +693,10 @@
       "realizedTotal": 0
     },
     "0x0d2d845a6ff64e31e04a70afce8a573940767ff5": {
-      "winRate": 0.5563725490196079,
-      "closedCount": 408,
-      "realized30d": 929,
-      "realizedTotal": 929
+      "winRate": 0.5214521452145214,
+      "closedCount": 303,
+      "realized30d": 996,
+      "realizedTotal": 996
     },
     "0x2d27e4d20f3b8a2ee3bc861d9b83752f338676d8": {
       "winRate": 0.15420129270544783,
@@ -728,13 +728,13 @@
       "realized30d": 0,
       "realizedTotal": 767
     },
-    "0x224a89dbe0db0d6124b335edabd15b3f877da3d5": {
+    "0x6ac5bb06a9eb05641fd5e82640268b92f3ab4b6e": {
       "winRate": null,
       "closedCount": 0,
       "realized30d": 0,
       "realizedTotal": 0
     },
-    "0x6ac5bb06a9eb05641fd5e82640268b92f3ab4b6e": {
+    "0x224a89dbe0db0d6124b335edabd15b3f877da3d5": {
       "winRate": null,
       "closedCount": 0,
       "realized30d": 0,
@@ -747,10 +747,10 @@
       "realizedTotal": 0
     },
     "0xb4f2f0c858566fef705edf8efc1a5e9fba307862": {
-      "winRate": 0.5968992248062015,
-      "closedCount": 129,
-      "realized30d": 286,
-      "realizedTotal": 286
+      "winRate": 0.6338028169014085,
+      "closedCount": 142,
+      "realized30d": 293,
+      "realizedTotal": 296
     },
     "0xeebde7a0e019a63e6b476eb425505b7b3e6eba30": {
       "winRate": null,
@@ -800,11 +800,17 @@
       "realized30d": -210,
       "realizedTotal": -210
     },
+    "0x0d6a1ada6d7ff785ab4b7263d9ce8e2baa85aa98": {
+      "winRate": null,
+      "closedCount": 0,
+      "realized30d": 0,
+      "realizedTotal": 0
+    },
     "0xa58d4f278d7953cd38eeb929f7e242bfc7c0b9b8": {
-      "winRate": 0.6244175209692451,
-      "closedCount": 1073,
-      "realized30d": 3147,
-      "realizedTotal": 3147
+      "winRate": 0.5996275605214153,
+      "closedCount": 1074,
+      "realized30d": 2580,
+      "realizedTotal": 2580
     },
     "0xa5ea13a81d2b7e8e424b182bdc1db08e756bd96a": {
       "winRate": 0.2375,
@@ -812,17 +818,11 @@
       "realized30d": 0,
       "realizedTotal": 1943
     },
-    "0x0d6a1ada6d7ff785ab4b7263d9ce8e2baa85aa98": {
-      "winRate": null,
-      "closedCount": 0,
-      "realized30d": 0,
-      "realizedTotal": 0
-    },
     "0x751a2b86cab503496efd325c8344e10159349ea1": {
-      "winRate": 0.7247191011235955,
-      "closedCount": 178,
-      "realized30d": 2447,
-      "realizedTotal": 2447
+      "winRate": 0.6763636363636364,
+      "closedCount": 275,
+      "realized30d": 3815,
+      "realizedTotal": 3815
     },
     "0xe8dd7741ccb12350957ec71e9ee332e0d1e6ec86": {
       "winRate": 0,
@@ -855,21 +855,21 @@
       "realizedTotal": -83168
     },
     "0x55b4af6a1cff148a307cad8ad098206a028e80ea": {
-      "winRate": 0.1746031746031746,
-      "closedCount": 1323,
-      "realized30d": 1144,
-      "realizedTotal": -18062
+      "winRate": 0.17486752460257382,
+      "closedCount": 1321,
+      "realized30d": 1207,
+      "realizedTotal": -18065
     },
     "0x9f2fe025f84839ca81dd8e0338892605702d2ca8": {
-      "winRate": 0.39035087719298245,
-      "closedCount": 228,
-      "realized30d": -14066,
-      "realizedTotal": -14066
+      "winRate": 0.41596638655462187,
+      "closedCount": 238,
+      "realized30d": -908,
+      "realizedTotal": -908
     },
     "0x07e78f5f58f8fa839f298cfe3fefd258883aa343": {
-      "winRate": 0.3221343873517787,
-      "closedCount": 1518,
-      "realized30d": 13,
+      "winRate": 0.3219223173140224,
+      "closedCount": 1519,
+      "realized30d": 14,
       "realizedTotal": 641
     },
     "0x4ffe49ba2a4cae123536a8af4fda48faeb609f71": {
@@ -897,10 +897,10 @@
       "realizedTotal": 0
     },
     "0xbefa95c276ee8ef6ff3ef43d1c1c454f52bc300d": {
-      "winRate": 0.19365895458440446,
-      "closedCount": 1167,
-      "realized30d": 179,
-      "realizedTotal": 179
+      "winRate": 0.17387543252595156,
+      "closedCount": 1156,
+      "realized30d": 85,
+      "realizedTotal": 85
     },
     "0xdc41c39b95453c943174f369926018f6963bdd7e": {
       "winRate": null,
@@ -909,14 +909,14 @@
       "realizedTotal": 0
     },
     "0x011f2d377e56119fb09196dffb0948ae55711122": {
-      "winRate": 0.048854041013269,
-      "closedCount": 1658,
-      "realized30d": 4183,
-      "realizedTotal": 4183
+      "winRate": 0.06253758268190018,
+      "closedCount": 1663,
+      "realized30d": 4163,
+      "realizedTotal": 4163
     },
     "0xf1f2b3c6c5bea42a6664fe3a8395addc1ab28c8d": {
       "winRate": 0,
-      "closedCount": 8,
+      "closedCount": 19,
       "realized30d": 0,
       "realizedTotal": 0
     },
@@ -933,10 +933,10 @@
       "realizedTotal": 10356
     },
     "0x53757615de1c42b83f893b79d4241a009dc2aeea": {
-      "winRate": 0,
-      "closedCount": 21,
-      "realized30d": -983,
-      "realizedTotal": -983
+      "winRate": 0.045454545454545456,
+      "closedCount": 44,
+      "realized30d": -2857,
+      "realizedTotal": -2857
     },
     "0x06dc51826bc524d9a83770e7de9dd7e005b04524": {
       "winRate": 0.07142857142857142,
@@ -945,10 +945,10 @@
       "realizedTotal": 9
     },
     "0xeee92f1cc6d6e0ad0b4ffda20b01cf3678e27ecb": {
-      "winRate": 0.47374847374847373,
-      "closedCount": 819,
-      "realized30d": 88,
-      "realizedTotal": 88
+      "winRate": 0.4661117717003567,
+      "closedCount": 841,
+      "realized30d": 30,
+      "realizedTotal": 30
     },
     "0xd0d6053c3c37e727402d84c14069780d360993aa": {
       "winRate": 0.1952054794520548,
@@ -980,6 +980,12 @@
       "realized30d": 0,
       "realizedTotal": 1
     },
+    "0x7c3db723f1d4d8cb9c550095203b686cb11e5c6b": {
+      "winRate": 0.5507380073800738,
+      "closedCount": 1084,
+      "realized30d": 27628,
+      "realizedTotal": 27628
+    },
     "0x32b484581fc5606de9c1e43af4636b6be9bc8b21": {
       "winRate": null,
       "closedCount": 0,
@@ -993,10 +999,10 @@
       "realizedTotal": 5061
     },
     "0x9e3ed7b661a903fc97afcf49e0f014ebe869f882": {
-      "winRate": 0.19833729216152018,
-      "closedCount": 842,
-      "realized30d": 7045,
-      "realizedTotal": 7045
+      "winRate": 0.18793503480278423,
+      "closedCount": 862,
+      "realized30d": 1146,
+      "realizedTotal": 1146
     },
     "0x893575c7d99542163c6b6e8a0fe5af0b6d217daa": {
       "winRate": null,
@@ -1007,20 +1013,20 @@
     "0x43372356634781eea88d61bbdd7824cdce958882": {
       "winRate": 0.5633802816901409,
       "closedCount": 213,
-      "realized30d": 57157,
+      "realized30d": 57166,
       "realizedTotal": 57772
     },
     "0xcbba64cddd05171925ffd05d8f8abd38c83fdbff": {
-      "winRate": 0.08784145688269952,
-      "closedCount": 1867,
+      "winRate": 0.08793565683646112,
+      "closedCount": 1865,
       "realized30d": -509,
       "realizedTotal": -11905
     },
     "0x5b6331e7ff0831a3fe2ed12004747db1a9c911a4": {
-      "winRate": 0.6987179487179487,
-      "closedCount": 468,
-      "realized30d": 6728,
-      "realizedTotal": 6728
+      "winRate": 0.6786516853932584,
+      "closedCount": 445,
+      "realized30d": 6579,
+      "realizedTotal": 6579
     },
     "0xd1c769317bd15de7768a70d0214cf0bbcc531d2b": {
       "winRate": null,
@@ -1037,26 +1043,26 @@
     "0xa49becb692927d455924583b5e3e5788246f4c40": {
       "winRate": 0.8888888888888888,
       "closedCount": 27,
-      "realized30d": -503,
-      "realizedTotal": -404
-    },
-    "0xb744f56635b537e859152d14b022af5afe485210": {
-      "winRate": 0.4316353887399464,
-      "closedCount": 373,
       "realized30d": 0,
-      "realizedTotal": 444285
-    },
-    "0x9703676286b93c2eca71ca96e8757104519a69c2": {
-      "winRate": 0,
-      "closedCount": 686,
-      "realized30d": 0,
-      "realizedTotal": 0
+      "realizedTotal": 69
     },
     "0xb55fa1296e6ec55d0ce53d93b9237389f11764d4": {
       "winRate": null,
       "closedCount": 0,
       "realized30d": 0,
       "realizedTotal": 0
+    },
+    "0x9703676286b93c2eca71ca96e8757104519a69c2": {
+      "winRate": 0,
+      "closedCount": 559,
+      "realized30d": 0,
+      "realizedTotal": 0
+    },
+    "0xb744f56635b537e859152d14b022af5afe485210": {
+      "winRate": 0.4316353887399464,
+      "closedCount": 373,
+      "realized30d": 0,
+      "realizedTotal": 444285
     }
   }
 }
